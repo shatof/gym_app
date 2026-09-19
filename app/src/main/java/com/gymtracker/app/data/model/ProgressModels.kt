@@ -61,7 +61,15 @@ enum class PrType(val label: String) {
 data class LoadSuggestion(
     val suggestedWeight: Float,
     val reason: String,
-    val isProgression: Boolean   // true = augmentation, false = maintien
+    val isProgression: Boolean,              // true = augmentation, false = maintien
+    val trend: ProgressionTrend = ProgressionTrend.HOLD,
+    val suggestedReps: Int? = null,          // objectif de reps
+    val detail: String? = null,              // explication (RIR, stagnation, reprise...)
+    val lastSessionSummary: String? = null,  // "Dernier Pec (il y a 5 j) : 3 x 60x8"
+    val daysSinceLast: Int? = null,
+    val stagnationSessions: Int = 0,         // seances consecutives sans record
+    val usedRir: Boolean = false,            // le RIR a servi a la decision
+    val sameSessionType: Boolean = true      // reference issue du meme type de seance
 )
 
 /** Stats hebdomadaires pour les objectifs de la semaine */

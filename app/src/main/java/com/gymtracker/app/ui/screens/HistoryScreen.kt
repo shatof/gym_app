@@ -879,6 +879,7 @@ fun EditableSetRow(
     var weightText by remember(set.id) { mutableStateOf(if (set.weight == 0f) "" else set.weight.toString()) }
     var repsText by remember(set.id) { mutableStateOf(if (set.reps == 0) "" else set.reps.toString()) }
     var miorepText by remember(set.id) { mutableStateOf(if (set.miorep == 0) "" else set.miorep.toString()) }
+    var rirText by remember(set.id) { mutableStateOf(set.rir?.toString() ?: "") }
 
     Row(
         modifier = Modifier
@@ -940,6 +941,18 @@ fun EditableSetRow(
                 onSetUpdated(set.copy(miorep = newMiorep))
             },
             label = { Text("Mio") },
+            modifier = Modifier.weight(0.7f),
+            singleLine = true
+        )
+
+        // RIR
+        OutlinedTextField(
+            value = rirText,
+            onValueChange = {
+                rirText = it.filter { c -> c.isDigit() }.take(2)
+                onSetUpdated(set.copy(rir = rirText.toIntOrNull()))
+            },
+            label = { Text("RIR") },
             modifier = Modifier.weight(0.7f),
             singleLine = true
         )

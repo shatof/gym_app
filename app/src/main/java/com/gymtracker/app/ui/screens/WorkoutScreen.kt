@@ -50,10 +50,19 @@ fun WorkoutScreen(
     val templates by viewModel.allTemplates.collectAsState(initial = emptyList())
     val loadSuggestions by viewModel.loadSuggestions.collectAsState()
     val weeklyStats by viewModel.weeklyStats.collectAsState()
+    val trackRir by viewModel.trackRir.collectAsState()
+    val loadIncrementKg by viewModel.loadIncrementKg.collectAsState()
 
     // Texte et image d'accueil personnalisés
     val welcomeText by settingsManager.welcomeText.collectAsState(initial = SettingsManager.DEFAULT_WELCOME_TEXT)
     val welcomeImageUri by settingsManager.welcomeImageUri.collectAsState(initial = null)
+
+    // Objectifs configurables
+    val weeklySessionsGoal by settingsManager.weeklySessionsGoal.collectAsState(initial = 4)
+    val weeklyMinutesGoal by settingsManager.weeklyMinutesGoal.collectAsState(initial = 120)
+
+    // Séance abandonnée détectée
+    val staleWorkoutWarning by viewModel.staleWorkoutWarning.collectAsState()
 
     var showAddExerciseDialog by remember { mutableStateOf(false) }
     var showFinishDialog by remember { mutableStateOf(false) }
@@ -62,8 +71,21 @@ fun WorkoutScreen(
     var showNotesDialog by remember { mutableStateOf(false) }
     var workoutNotes by remember { mutableStateOf("") }
 
-    // Timer de repos
-    var restTimerState by remember { mutableStateOf<Pair<Long, Int>?>(null) }
+    // Timer de repos (exercice + série qui l'a déclenché)
+    var restTimerState by remember { mutableStateOf<RestTimerState?>(null) }
+
+    // Cocher une autre série déplace simplement le repos : on ne coupe le timer
+    // que si la série décochée est bien celle qui l'a déclenché.
+    val stopRestTimerFor: (Long) -> Unit = { setId ->
+        if (restTimerState?.setId == setId) {
+            restTimerState = null
+            com.gymtracker.app.service.RestTimerService.stopTimer(context)
+        }
+    }
+    val stopRestTimer: () -> Unit = {
+        restTimerState = null
+        com.gymtracker.app.service.RestTimerService.stopTimer(context)
+    }
 
     // ── Groupe A : PR celebration ──────────────────────────────────────
     var currentPREvent by remember { mutableStateOf<PrEvent?>(null) }
@@ -238,7 +260,12 @@ fun WorkoutScreen(
                         // ── Objectifs de la semaine ──────────────────────────
                         weeklyStats?.let { stats ->
                             Spacer(modifier = Modifier.height(24.dp))
-                            WeeklyGoalsCard(stats = stats)
+                            WeeklyGoalsCard(
+                                stats = stats.copy(
+                                    sessionsGoal = weeklySessionsGoal,
+                                    minutesGoal = weeklyMinutesGoal
+                                )
+                            )
                         }
                     }
                 }
@@ -323,27 +350,24 @@ fun WorkoutScreen(
                                                         }
                                                     },
                                                     onDeleteSet = { viewModel.deleteSet(it) },
-                                                    onIncrementWeight = { viewModel.incrementWeight(it) },
-                                                    onDecrementWeight = { viewModel.decrementWeight(it) },
-                                                    onRestTimerStart = { seconds ->
-                                                        restTimerState = Pair(exerciseWithSets.exercise.id, seconds)
+                                                    onRestTimerStart = { setId, seconds ->
+                                                        restTimerState = RestTimerState(exerciseWithSets.exercise.id, setId, seconds)
                                                     },
-                                                    onRestTimerStop = {
-                                                        restTimerState = null
-                                                        com.gymtracker.app.service.RestTimerService.stopTimer(context)
-                                                    },
+                                                    onRestTimerStop = stopRestTimerFor,
                                                     supersetColor = supersetColor,
-                                                    isCompactMode = true
+                                                    isCompactMode = true,
+                                                    loadIncrementKg = loadIncrementKg
                                                 )
                                             }
                                         }
                                     }
 
-                                    val activeTimerExercise = exerciseGroup.find { it.exercise.id == restTimerState?.first }
+                                    val activeTimerExercise = exerciseGroup.find { it.exercise.id == restTimerState?.exerciseId }
                                     if (activeTimerExercise != null) {
                                         Spacer(modifier = Modifier.height(8.dp))
                                         RestTimer(
-                                            totalSeconds = restTimerState!!.second,
+                                            totalSeconds = restTimerState!!.seconds,
+                                            timerKey = restTimerState!!.setId,
                                             onDismiss = { restTimerState = null }
                                         )
                                     }
@@ -369,26 +393,28 @@ fun WorkoutScreen(
                                             }
                                         },
                                         onDeleteSet = { viewModel.deleteSet(it) },
-                                        onIncrementWeight = { viewModel.incrementWeight(it) },
-                                        onDecrementWeight = { viewModel.decrementWeight(it) },
-                                        onRestTimerStart = { seconds ->
-                                            restTimerState = Pair(exerciseWithSets.exercise.id, seconds)
+                                        onRestTimerStart = { setId, seconds ->
+                                            restTimerState = RestTimerState(exerciseWithSets.exercise.id, setId, seconds)
                                         },
-                                        onRestTimerStop = {
-                                            restTimerState = null
-                                            com.gymtracker.app.service.RestTimerService.stopTimer(context)
-                                        },
+                                        onRestTimerStop = stopRestTimerFor,
                                         supersetColor = supersetColor,
-                                        loadSuggestion = loadSuggestions[exerciseWithSets.exercise.id]
+                                        loadSuggestion = loadSuggestions[exerciseWithSets.exercise.id],
+                                        showRir = trackRir,
+                                        loadIncrementKg = loadIncrementKg,
+                                        onApplySuggestion = { weight, reps ->
+                                            viewModel.applySuggestedWeight(exerciseWithSets, weight, reps)
+                                        },
+                                        activeRestTimerSetId = restTimerState
+                                            ?.takeIf { it.exerciseId == exerciseWithSets.exercise.id }
+                                            ?.setId,
+                                        restTimerContent = {
+                                            RestTimer(
+                                                totalSeconds = restTimerState?.seconds ?: 0,
+                                                timerKey = restTimerState?.setId ?: -1L,
+                                                onDismiss = { restTimerState = null }
+                                            )
+                                        }
                                     )
-
-                                    if (restTimerState?.first == exerciseWithSets.exercise.id) {
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        RestTimer(
-                                            totalSeconds = restTimerState!!.second,
-                                            onDismiss = { restTimerState = null }
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -474,6 +500,7 @@ fun WorkoutScreen(
                 Button(
                     onClick = {
                         showFinishDialog = false
+                        stopRestTimer()
                         viewModel.finishWorkout(workoutNotes, context)
                         workoutNotes = ""
                     },
@@ -516,6 +543,7 @@ fun WorkoutScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        stopRestTimer()
                         viewModel.cancelWorkout()
                         showCancelDialog = false
                         workoutNotes = ""
@@ -539,7 +567,52 @@ fun WorkoutScreen(
             }
         )
     }
+
+    // ── Dialogue séance abandonnée ────────────────────────────────────
+    if (staleWorkoutWarning) {
+        val ageHours = workoutStartTime?.let {
+            ((System.currentTimeMillis() - it) / 3_600_000L).toInt()
+        } ?: 0
+
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissStaleWarning() },
+            title = { Text("Séance de ${ageHours}h détectée") },
+            text = {
+                Text("Une séance a été laissée ouverte depuis $ageHours heure(s). Que veux-tu faire ?")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    stopRestTimer()
+                    viewModel.finishWorkout(context = context)
+                    viewModel.dismissStaleWarning()
+                }) {
+                    Text("Terminer", color = Primary)
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        stopRestTimer()
+                        viewModel.cancelWorkout()
+                        viewModel.dismissStaleWarning()
+                    }) {
+                        Text("Annuler la séance", color = Error)
+                    }
+                    TextButton(onClick = { viewModel.resetWorkoutStartTime() }) {
+                        Text("Reprendre")
+                    }
+                }
+            }
+        )
+    }
 }
+
+/** Timer de repos en cours : la série [setId] de l'exercice [exerciseId] l'a déclenché. */
+private data class RestTimerState(
+    val exerciseId: Long,
+    val setId: Long,
+    val seconds: Int
+)
 
 // ── Bannière de célébration PR ────────────────────────────────────────────
 

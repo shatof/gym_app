@@ -77,6 +77,7 @@ data class SetExport(
     val reps: Int,
     val weight: Float,
     val miorep: Int?,
+    val rir: Int? = null,
     val isCompleted: Boolean,
     val timestamp: Long
 )
@@ -124,6 +125,7 @@ fun WorkoutWithExercises.toExport(): WorkoutExport {
                         reps = set.reps,
                         weight = set.weight,
                         miorep = set.miorep,
+                        rir = set.rir,
                         isCompleted = set.isCompleted,
                         timestamp = set.timestamp
                     )

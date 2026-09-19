@@ -291,6 +291,11 @@ fun WorkoutTimer(
 fun RestTimer(
     totalSeconds: Int,
     onDismiss: () -> Unit,
+    /**
+     * Série à l'origine du repos. Changer de clé redémarre le décompte ;
+     * une simple recomposition (ou un retour sur l'écran) le laisse courir.
+     */
+    timerKey: Long = -1L,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -303,9 +308,10 @@ fun RestTimer(
     // Utiliser la valeur du service ou la valeur initiale
     val remainingSeconds = remainingSecondsFromService ?: totalSeconds
 
-    // Démarrer le service au lancement
-    LaunchedEffect(totalSeconds) {
-        com.gymtracker.app.service.RestTimerService.startTimer(context, totalSeconds)
+    // Démarrer (ou redémarrer sur une nouvelle série) le décompte.
+    // Le service ignore l'appel si le même repos tourne déjà.
+    LaunchedEffect(timerKey, totalSeconds) {
+        com.gymtracker.app.service.RestTimerService.startTimer(context, totalSeconds, timerKey)
     }
 
     // Quand le timer est terminé, fermer automatiquement
@@ -317,23 +323,17 @@ fun RestTimer(
         }
     }
 
-    // Fermer si le service n'est plus en cours et le timer n'est pas null initialement
-    LaunchedEffect(isServiceRunning, remainingSecondsFromService) {
-        if (!isServiceRunning && remainingSecondsFromService == null) {
-            // Le timer s'est peut-être terminé entre-temps
+    // Ne fermer que si le décompte a réellement démarré puis s'est arrêté
+    // (sinon on se fermait pendant le temps de démarrage du service)
+    var hasStarted by remember(timerKey) { mutableStateOf(false) }
+    LaunchedEffect(isServiceRunning) {
+        if (isServiceRunning) hasStarted = true
+    }
+    LaunchedEffect(hasStarted, isServiceRunning) {
+        if (hasStarted && !isServiceRunning) {
             kotlinx.coroutines.delay(200)
             if (!com.gymtracker.app.service.RestTimerService.isRunning.value) {
                 onDismiss()
-            }
-        }
-    }
-
-    // Arrêter le service quand on ferme manuellement
-    DisposableEffect(Unit) {
-        onDispose {
-            // Ne pas arrêter si le timer s'est terminé naturellement
-            if (isServiceRunning) {
-                com.gymtracker.app.service.RestTimerService.stopTimer(context)
             }
         }
     }

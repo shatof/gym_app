@@ -2,6 +2,7 @@ package com.gymtracker.app.data.dao
 
 import androidx.room.*
 import com.gymtracker.app.data.model.ExerciseSet
+import com.gymtracker.app.data.model.HistoricalSet
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -30,6 +31,14 @@ interface ExerciseSetDao {
     
     @Query("UPDATE exercise_sets SET reps = :reps, weight = :weight, miorep = :miorep WHERE id = :setId")
     suspend fun updateSetValues(setId: Long, reps: Int, weight: Float, miorep: Int?)
+
+    /**
+     * Met à jour les champs saisis pendant la séance, sans toucher à isCompleted :
+     * une écriture différée ne peut donc plus « décocher » une série validée
+     * entre-temps.
+     */
+    @Query("UPDATE exercise_sets SET reps = :reps, weight = :weight, miorep = :miorep, rir = :rir WHERE id = :setId")
+    suspend fun updateSetFields(setId: Long, reps: Int, weight: Float, miorep: Int?, rir: Int?)
     
     @Query("""
         SELECT es.* FROM exercise_sets es
@@ -78,4 +87,30 @@ interface ExerciseSetDao {
         ORDER BY es.setNumber ASC
     """)
     suspend fun getAllSetsFromLastWorkoutByExerciseName(exerciseName: String): List<ExerciseSet>
+
+    /**
+     * Historique brut d'un exercice : toutes les séries des séances terminées,
+     * avec le contexte de la séance (type, nom, date) pour pouvoir filtrer
+     * ensuite sur « la dernière séance du même type ».
+     */
+    @Query("""
+        SELECT w.id AS workoutId,
+               w.date AS workoutDate,
+               w.name AS workoutName,
+               w.templateId AS templateId,
+               es.setNumber AS setNumber,
+               es.reps AS reps,
+               es.weight AS weight,
+               es.miorep AS miorep,
+               es.rir AS rir,
+               es.isCompleted AS isCompleted
+        FROM exercise_sets es
+        INNER JOIN exercises e ON es.exerciseId = e.id
+        INNER JOIN workouts w ON e.workoutId = w.id
+        WHERE e.name = :exerciseName COLLATE NOCASE
+          AND w.isCompleted = 1
+          AND w.id != :excludeWorkoutId
+        ORDER BY w.date DESC, es.setNumber ASC
+    """)
+    suspend fun getHistoryForExercise(exerciseName: String, excludeWorkoutId: Long): List<HistoricalSet>
 }

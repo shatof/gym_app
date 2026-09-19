@@ -46,7 +46,7 @@ fun GymTrackerNavigation(
 
     // ViewModels partagés
     val workoutViewModel: WorkoutViewModel = viewModel(
-        factory = WorkoutViewModel.provideFactory(repository)
+        factory = WorkoutViewModel.provideFactory(repository, settingsManager)
     )
     val progressViewModel: ProgressViewModel = viewModel(
         factory = ProgressViewModel.provideFactory(repository)

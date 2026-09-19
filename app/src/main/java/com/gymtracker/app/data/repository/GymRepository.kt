@@ -73,14 +73,15 @@ class GymRepository(
     fun getSetsForExercise(exerciseId: Long): Flow<List<ExerciseSet>> =
         exerciseSetDao.getSetsForExercise(exerciseId)
     
-    suspend fun addSet(exerciseId: Long, reps: Int = 0, weight: Float = 0f, miorep: Int? = null): Long {
+    suspend fun addSet(exerciseId: Long, reps: Int = 0, weight: Float = 0f, miorep: Int? = null, rir: Int? = null): Long {
         val maxSetNumber = exerciseSetDao.getMaxSetNumber(exerciseId) ?: 0
         val set = ExerciseSet(
             exerciseId = exerciseId,
             setNumber = maxSetNumber + 1,
             reps = reps,
             weight = weight,
-            miorep = miorep
+            miorep = miorep,
+            rir = rir
         )
         return exerciseSetDao.insert(set)
     }
@@ -89,6 +90,11 @@ class GymRepository(
     
     suspend fun updateSetValues(setId: Long, reps: Int, weight: Float, miorep: Int?) {
         exerciseSetDao.updateSetValues(setId, reps, weight, miorep)
+    }
+
+    /** Écrit les valeurs saisies d'une série sans modifier son état de validation. */
+    suspend fun updateSetFields(set: ExerciseSet) {
+        exerciseSetDao.updateSetFields(set.id, set.reps, set.weight, set.miorep, set.rir)
     }
     
     suspend fun toggleSetCompletion(setId: Long, completed: Boolean) {
@@ -209,8 +215,16 @@ class GymRepository(
         val template = sessionTemplateDao.getTemplateWithExercises(templateId)
             ?: throw IllegalArgumentException("Template not found")
 
-        // Créer la séance avec le nom du template
-        val workoutId = workoutDao.insert(Workout(name = template.template.name))
+        // Créer la séance avec le nom ET le type (template) pour pouvoir la comparer
+        // plus tard aux séances du même type
+        val workoutId = workoutDao.insert(
+            Workout(name = template.template.name, templateId = templateId)
+        )
+        val context = SessionContext(
+            workoutId = workoutId,
+            templateId = templateId,
+            name = template.template.name
+        )
 
         // Ajouter les exercices du template à la séance
         for (templateExercise in template.exercises.sortedBy { it.orderIndex }) {
@@ -224,11 +238,12 @@ class GymRepository(
                 )
             )
 
-            // Récupérer TOUTES les séries de la dernière séance pour cet exercice
-            val lastSets = exerciseSetDao.getAllSetsFromLastWorkoutByExerciseName(templateExercise.name)
+            // Récupérer TOUTES les séries de la dernière séance DU MÊME TYPE pour cet exercice
+            val lastSets = getLastSessionSets(templateExercise.name, context)
 
             if (lastSets.isNotEmpty()) {
-                // Utiliser les séries de la dernière séance
+                // Reprendre les séries de la dernière séance du même type.
+                // Le RIR n'est jamais pré-rempli : il doit être ressaisi à chaque séance.
                 lastSets.forEachIndexed { index, lastSet ->
                     exerciseSetDao.insert(
                         ExerciseSet(
@@ -259,15 +274,58 @@ class GymRepository(
         return workoutId
     }
 
-    // === Récupérer les dernières valeurs d'un exercice ===
+    // === Historique d'un exercice, contextualisé par type de séance ===
 
-    suspend fun getLastSetValuesForExercise(exerciseName: String): ExerciseSet? {
-        return exerciseSetDao.getLastCompletedSetByExerciseName(exerciseName)
+    /**
+     * Historique d'un exercice regroupé par séance, de la plus récente à la plus ancienne.
+     *
+     * Les séances du même type que [context] (même template, sinon même nom) sont
+     * retournées en priorité : c'est ce qui permet à une séance « Pec » de se comparer
+     * à la dernière séance « Pec » et non au même exercice fait dans une autre séance.
+     * Si aucune séance du même type n'existe, on retombe sur l'historique global
+     * (les performances sont alors marquées sameContext = false).
+     */
+    suspend fun getExerciseSessionHistory(
+        exerciseName: String,
+        context: SessionContext = SessionContext(),
+        maxSessions: Int = 6
+    ): List<ExerciseSessionPerformance> {
+        val rows = exerciseSetDao.getHistoryForExercise(exerciseName, context.workoutId)
+        if (rows.isEmpty()) return emptyList()
+
+        val sessions = rows.groupBy { it.workoutId }.map { (workoutId, sets) ->
+            val head = sets.first()
+            ExerciseSessionPerformance(
+                workoutId = workoutId,
+                date = head.workoutDate,
+                sessionName = head.workoutName,
+                sameContext = context.matches(head.templateId, head.workoutName),
+                sets = sets.sortedBy { it.setNumber }
+            )
+        }.sortedByDescending { it.date }
+
+        val sameType = sessions.filter { it.sameContext }
+        return (if (context.isTyped && sameType.isNotEmpty()) sameType else sessions)
+            .take(maxSessions)
     }
 
-    suspend fun getAllSetsFromLastWorkout(exerciseName: String): List<ExerciseSet> {
-        return exerciseSetDao.getAllSetsFromLastWorkoutByExerciseName(exerciseName)
+    /** Séries de la dernière séance (du même type si possible) pour cet exercice. */
+    suspend fun getLastSessionSets(
+        exerciseName: String,
+        context: SessionContext = SessionContext()
+    ): List<HistoricalSet> =
+        getExerciseSessionHistory(exerciseName, context, maxSessions = 1)
+            .firstOrNull()?.sets ?: emptyList()
+
+    /** Dernières valeurs saisies pour un exercice, dans le contexte de la séance courante. */
+    suspend fun getLastSetValuesForExercise(
+        exerciseName: String,
+        context: SessionContext = SessionContext()
+    ): HistoricalSet? {
+        val sets = getLastSessionSets(exerciseName, context)
+        return sets.lastOrNull { it.isCompleted } ?: sets.lastOrNull()
     }
+
 
     // === Supprimer toutes les données ===
 
@@ -317,6 +375,7 @@ class GymRepository(
                             reps = setExport.reps,
                             weight = setExport.weight,
                             miorep = setExport.miorep,
+                            rir = setExport.rir,
                             isCompleted = setExport.isCompleted,
                             timestamp = setExport.timestamp
                         )
@@ -591,21 +650,30 @@ class GymRepository(
 
     /**
      * Suggestion de charge pour la prochaine séance d'un exercice.
-     * +1,25 kg si TOUS les sets de la dernière séance étaient complétés,
-     * sinon même poids.
+     *
+     * L'analyse porte sur les dernières séances **du même type** ([context]) et
+     * combine RIR moyen, taux de séries validées, tendance du 1RM estimé,
+     * durée de stagnation et délai depuis la dernière fois.
+     * Voir [ProgressionEngine].
      */
-    suspend fun getLoadSuggestion(exerciseName: String): LoadSuggestion? {
-        val lastSets = exerciseSetDao.getAllSetsFromLastWorkoutByExerciseName(exerciseName)
-        if (lastSets.isEmpty()) return null
-        val weightedSets = lastSets.filter { it.weight > 0f }
-        if (weightedSets.isEmpty()) return null
-        val avgWeight = weightedSets.map { it.weight }.average().toFloat()
-        val allCompleted = lastSets.all { it.isCompleted }
-        return if (allCompleted) {
-            LoadSuggestion(suggestedWeight = avgWeight + 1.25f, reason = "+1,25 kg", isProgression = true)
-        } else {
-            LoadSuggestion(suggestedWeight = avgWeight, reason = "même poids", isProgression = false)
-        }
+    suspend fun getLoadSuggestion(
+        exerciseName: String,
+        incrementKg: Float = 1.25f,
+        context: SessionContext = SessionContext()
+    ): LoadSuggestion? {
+        val history = getExerciseSessionHistory(exerciseName, context)
+        return ProgressionEngine.advise(history, incrementKg)
+    }
+
+    /** Contexte de séance (type) à partir d'un identifiant de séance. */
+    suspend fun getSessionContext(workoutId: Long): SessionContext {
+        val workout = workoutDao.getWorkoutById(workoutId)
+            ?: return SessionContext(workoutId = workoutId)
+        return SessionContext(
+            workoutId = workout.id,
+            templateId = workout.templateId,
+            name = workout.name
+        )
     }
 
     /** Stats de la semaine en cours (lundi → dimanche) */

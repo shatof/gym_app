@@ -34,6 +34,11 @@ class SettingsManager(private val context: Context) {
         private val WELCOME_TEXT = stringPreferencesKey("welcome_text")
         private val WELCOME_IMAGE_URI = stringPreferencesKey("welcome_image_uri")
         private val CUSTOM_MUSCLE_GROUPS = stringPreferencesKey("custom_muscle_groups")
+        private val WEEKLY_SESSIONS_GOAL = intPreferencesKey("weekly_sessions_goal")
+        private val WEEKLY_MINUTES_GOAL = intPreferencesKey("weekly_minutes_goal")
+        private val LOAD_INCREMENT_KG = floatPreferencesKey("load_increment_kg")
+        private val STALE_WORKOUT_HOURS = intPreferencesKey("stale_workout_hours")
+        private val TRACK_RIR = booleanPreferencesKey("track_rir")
 
         // Map mutable pour les mappings personnalisés (chargés au démarrage)
         private val customMuscleGroupMappings = mutableMapOf<String, MuscleGroup>()
@@ -387,6 +392,36 @@ class SettingsManager(private val context: Context) {
                 preferences.remove(WELCOME_IMAGE_URI)
             }
         }
+    }
+
+    // Objectif hebdomadaire : nombre de séances
+    val weeklySessionsGoal: Flow<Int> = context.dataStore.data.map { it[WEEKLY_SESSIONS_GOAL] ?: 4 }
+    suspend fun setWeeklySessionsGoal(value: Int) {
+        context.dataStore.edit { it[WEEKLY_SESSIONS_GOAL] = value.coerceIn(1, 7) }
+    }
+
+    // Objectif hebdomadaire : minutes d'entraînement
+    val weeklyMinutesGoal: Flow<Int> = context.dataStore.data.map { it[WEEKLY_MINUTES_GOAL] ?: 120 }
+    suspend fun setWeeklyMinutesGoal(value: Int) {
+        context.dataStore.edit { it[WEEKLY_MINUTES_GOAL] = value.coerceIn(15, 600) }
+    }
+
+    // Incrément de charge par défaut (kg)
+    val loadIncrementKg: Flow<Float> = context.dataStore.data.map { it[LOAD_INCREMENT_KG] ?: 1.25f }
+    suspend fun setLoadIncrementKg(value: Float) {
+        context.dataStore.edit { it[LOAD_INCREMENT_KG] = value }
+    }
+
+    // Seuil de détection séance abandonnée (heures)
+    val staleWorkoutHours: Flow<Int> = context.dataStore.data.map { it[STALE_WORKOUT_HOURS] ?: 6 }
+    suspend fun setStaleWorkoutHours(value: Int) {
+        context.dataStore.edit { it[STALE_WORKOUT_HOURS] = value.coerceIn(1, 24) }
+    }
+
+    // Suivi du RIR (reps en reserve) : affiche la colonne RIR dans les series
+    val trackRir: Flow<Boolean> = context.dataStore.data.map { it[TRACK_RIR] ?: true }
+    suspend fun setTrackRir(value: Boolean) {
+        context.dataStore.edit { it[TRACK_RIR] = value }
     }
 
     // Mappings personnalisés exercice -> groupe musculaire

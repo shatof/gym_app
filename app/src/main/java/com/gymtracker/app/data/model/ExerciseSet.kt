@@ -28,6 +28,7 @@ data class ExerciseSet(
     val reps: Int = 0,
     val weight: Float = 0f,
     val miorep: Int? = null, // Miorep optionnel
+    val rir: Int? = null, // Reps In Reserve (répétitions en réserve), null = non renseigné
     val isCompleted: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 )

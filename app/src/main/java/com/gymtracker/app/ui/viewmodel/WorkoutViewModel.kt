@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.SettingsManager
 import com.gymtracker.app.data.model.*
 import com.gymtracker.app.data.repository.GymRepository
 import com.gymtracker.app.util.autoExportData
@@ -17,11 +18,14 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
+class WorkoutViewModel(
+    private val repository: GymRepository,
+    private val settingsManager: SettingsManager
+) : ViewModel() {
 
-    // Debounce pour les mises à jour de sets
-    private var updateSetJob: Job? = null
-    private val pendingUpdates = mutableMapOf<Long, ExerciseSet>()
+    // Debounce pour les mises à jour de sets : un job par série pour qu'éditer
+    // une série ne fasse pas perdre l'écriture en attente d'une autre
+    private val updateSetJobs = mutableMapOf<Long, Job>()
 
     // État de la séance active
     private val _activeWorkoutId = MutableStateFlow<Long?>(null)
@@ -29,6 +33,13 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
 
     private val _workoutStartTime = MutableStateFlow<Long?>(null)
     val workoutStartTime: StateFlow<Long?> = _workoutStartTime.asStateFlow()
+
+    /**
+     * Type de la séance en cours (template + nom). Sert à ne comparer les
+     * performances qu'avec les séances du même type.
+     */
+    private val _sessionContext = MutableStateFlow(SessionContext())
+    val sessionContext: StateFlow<SessionContext> = _sessionContext.asStateFlow()
 
     // Exercices de la séance active
     val activeWorkoutExercises: Flow<List<ExerciseWithSets>> = _activeWorkoutId
@@ -46,6 +57,14 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
     // Templates disponibles
     val allTemplates: Flow<List<TemplateWithExercises>> = repository.allTemplatesWithExercises
 
+    // Incrément de charge choisi dans les paramètres (utilisé par les boutons +/-)
+    val loadIncrementKg: StateFlow<Float> = settingsManager.loadIncrementKg
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 1.25f)
+
+    // Colonne RIR affichée ou non
+    val trackRir: StateFlow<Boolean> = settingsManager.trackRir
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
     // Messages UI
     private val _uiMessage = MutableSharedFlow<String>()
     val uiMessage: SharedFlow<String> = _uiMessage.asSharedFlow()
@@ -58,6 +77,7 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
         data class DeletedSet(val set: ExerciseSet) : UndoBuffer()
         data class DeletedExercise(val exercise: Exercise, val sets: List<ExerciseSet>) : UndoBuffer()
     }
+
     private var undoBuffer: UndoBuffer? = null
 
     private val _undoEvent = MutableSharedFlow<String>()
@@ -92,11 +112,18 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
     private val announcedPRs = mutableSetOf<String>()
 
     // ────────────────────────────────────────────────
-    // Groupe A — suggestions de charge (par exerciceId)
+    // Suggestions de progression (par exerciceId)
     // ────────────────────────────────────────────────
 
     private val _loadSuggestions = MutableStateFlow<Map<Long, LoadSuggestion>>(emptyMap())
     val loadSuggestions: StateFlow<Map<Long, LoadSuggestion>> = _loadSuggestions.asStateFlow()
+
+    /**
+     * Cache des suggestions : elles ne dépendent que des séances passées, donc
+     * inutile de réinterroger la base à chaque frappe pendant la séance.
+     * Clé = nom de l'exercice + pas de charge + type de séance.
+     */
+    private val suggestionCache = mutableMapOf<String, LoadSuggestion?>()
 
     // ────────────────────────────────────────────────
     // Groupe A — stats hebdomadaires
@@ -105,29 +132,63 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
     private val _weeklyStats = MutableStateFlow<WeeklyStats?>(null)
     val weeklyStats: StateFlow<WeeklyStats?> = _weeklyStats.asStateFlow()
 
+    // Séance abandonnée détectée au démarrage
+    private val _staleWorkoutWarning = MutableStateFlow(false)
+    val staleWorkoutWarning: StateFlow<Boolean> = _staleWorkoutWarning.asStateFlow()
+
+    fun dismissStaleWarning() {
+        _staleWorkoutWarning.value = false
+    }
+
+    fun resetWorkoutStartTime() {
+        _workoutStartTime.value = System.currentTimeMillis()
+        _staleWorkoutWarning.value = false
+    }
+
     init {
         // Vérifier s'il y a une séance en cours au démarrage
         viewModelScope.launch {
+            val staleHours = settingsManager.staleWorkoutHours.first()
             repository.getActiveWorkout()?.let { workout ->
                 _activeWorkoutId.value = workout.id
                 _workoutStartTime.value = workout.date
+                _sessionContext.value = SessionContext(workout.id, workout.templateId, workout.name)
+                val ageHours = (System.currentTimeMillis() - workout.date) / 3_600_000L
+                if (ageHours >= staleHours) {
+                    _staleWorkoutWarning.value = true
+                }
             }
             _weeklyStats.value = repository.getWeeklyStats()
         }
 
-        // Actualiser les suggestions de charge à chaque changement d'exercices
+        // Recalculer les suggestions quand la liste d'exercices, le type de séance
+        // ou le pas de charge change (pas à chaque édition de série)
         viewModelScope.launch {
-            activeWorkoutExercises.collectLatest { exercises ->
-                if (exercises.isNotEmpty()) {
+            combine(
+                activeWorkoutExercises
+                    .map { list -> list.map { it.exercise.id to it.exercise.name } }
+                    .distinctUntilChanged(),
+                _sessionContext,
+                loadIncrementKg
+            ) { exercises, context, increment -> Triple(exercises, context, increment) }
+                .collectLatest { (exercises, context, increment) ->
+                    if (exercises.isEmpty()) {
+                        _loadSuggestions.value = emptyMap()
+                        return@collectLatest
+                    }
                     val suggestions = mutableMapOf<Long, LoadSuggestion>()
-                    exercises.forEach { ews ->
-                        repository.getLoadSuggestion(ews.exercise.name)?.let {
-                            suggestions[ews.exercise.id] = it
+                    exercises.forEach { (exerciseId, name) ->
+                        val key = "$name|$increment|${context.templateId}|${context.name}"
+                        val suggestion = if (suggestionCache.containsKey(key)) {
+                            suggestionCache[key]
+                        } else {
+                            repository.getLoadSuggestion(name, increment, context)
+                                .also { suggestionCache[key] = it }
                         }
+                        suggestion?.let { suggestions[exerciseId] = it }
                     }
                     _loadSuggestions.value = suggestions
                 }
-            }
         }
     }
 
@@ -138,7 +199,9 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
             val workoutId = repository.createWorkout()
             _activeWorkoutId.value = workoutId
             _workoutStartTime.value = System.currentTimeMillis()
+            _sessionContext.value = repository.getSessionContext(workoutId)
             announcedPRs.clear()
+            suggestionCache.clear()
         }
     }
 
@@ -148,7 +211,9 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
                 val workoutId = repository.createWorkoutFromTemplate(templateId)
                 _activeWorkoutId.value = workoutId
                 _workoutStartTime.value = System.currentTimeMillis()
+                _sessionContext.value = repository.getSessionContext(workoutId)
                 announcedPRs.clear()
+                suggestionCache.clear()
                 _uiMessage.emit("Séance démarrée")
             } catch (e: Exception) {
                 _uiMessage.emit("Erreur: ${e.message}")
@@ -159,13 +224,16 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
     fun finishWorkout(notes: String = "", context: Context? = null) {
         viewModelScope.launch {
             _activeWorkoutId.value?.let { workoutId ->
+                flushPendingSetUpdates()
                 val duration = _workoutStartTime.value?.let {
                     ((System.currentTimeMillis() - it) / 60000).toInt()
                 } ?: 0
                 repository.completeWorkout(workoutId, duration, notes)
                 _activeWorkoutId.value = null
                 _workoutStartTime.value = null
+                _sessionContext.value = SessionContext()
                 announcedPRs.clear()
+                suggestionCache.clear()
                 _loadSuggestions.value = emptyMap()
                 _uiMessage.emit("Séance terminée ! Durée: $duration minutes")
                 _weeklyStats.value = repository.getWeeklyStats()
@@ -192,10 +260,15 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
     fun cancelWorkout() {
         viewModelScope.launch {
             _activeWorkoutId.value?.let { workoutId ->
+                updateSetJobs.values.forEach { it.cancel() }
+                updateSetJobs.clear()
+                pendingUpdates.clear()
                 repository.deleteWorkoutById(workoutId)
                 _activeWorkoutId.value = null
                 _workoutStartTime.value = null
+                _sessionContext.value = SessionContext()
                 announcedPRs.clear()
+                suggestionCache.clear()
                 _loadSuggestions.value = emptyMap()
                 _uiMessage.emit("Séance annulée")
             }
@@ -223,7 +296,8 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
         viewModelScope.launch {
             _activeWorkoutId.value?.let { workoutId ->
                 val exerciseId = repository.addExercise(workoutId, name, restTimeSeconds)
-                val lastSet = repository.getLastSetValuesForExercise(name)
+                // Reprendre les dernières valeurs de la dernière séance du même type
+                val lastSet = repository.getLastSetValuesForExercise(name, _sessionContext.value)
                 repository.addSet(exerciseId, lastSet?.reps ?: 0, lastSet?.weight ?: 0f, lastSet?.miorep)
             }
         }
@@ -244,23 +318,41 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
             val sets = repository.getSetsForExercise(exerciseId).first()
             val lastSet = sets.lastOrNull()
             if (copyLastSet && lastSet != null) {
-                repository.addSet(exerciseId = exerciseId, reps = lastSet.reps, weight = lastSet.weight, miorep = lastSet.miorep)
+                repository.addSet(
+                    exerciseId = exerciseId,
+                    reps = lastSet.reps,
+                    weight = lastSet.weight,
+                    miorep = lastSet.miorep
+                )
             } else {
                 repository.addSet(exerciseId)
             }
         }
     }
 
+    private val pendingUpdates = mutableMapOf<Long, ExerciseSet>()
+
+    /**
+     * Écriture différée d'une série. Chaque série a son propre job : éditer
+     * rapidement deux séries ne fait plus perdre la première modification.
+     */
     fun updateSet(set: ExerciseSet) {
         pendingUpdates[set.id] = set
-        updateSetJob?.cancel()
-        updateSetJob = viewModelScope.launch {
+        updateSetJobs.remove(set.id)?.cancel()
+        updateSetJobs[set.id] = viewModelScope.launch {
             delay(300)
-            pendingUpdates[set.id]?.let { pendingSet ->
-                repository.updateSet(pendingSet)
-                pendingUpdates.remove(set.id)
-            }
+            pendingUpdates.remove(set.id)?.let { repository.updateSetFields(it) }
+            updateSetJobs.remove(set.id)
         }
+    }
+
+    /** Force l'écriture immédiate de toutes les séries en attente. */
+    private suspend fun flushPendingSetUpdates() {
+        updateSetJobs.values.forEach { it.cancel() }
+        updateSetJobs.clear()
+        val pending = pendingUpdates.values.toList()
+        pendingUpdates.clear()
+        pending.forEach { repository.updateSetFields(it) }
     }
 
     fun updateSetValues(setId: Long, reps: Int, weight: Float, miorep: Int?) {
@@ -268,7 +360,15 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
     }
 
     fun toggleSetCompletion(setId: Long, completed: Boolean) {
-        viewModelScope.launch { repository.toggleSetCompletion(setId, completed) }
+        viewModelScope.launch {
+            // Écrire d'abord les valeurs en attente pour cette série : sinon
+            // valider juste après avoir tapé un poids pouvait perdre la saisie
+            pendingUpdates.remove(setId)?.let {
+                updateSetJobs.remove(setId)?.cancel()
+                repository.updateSetFields(it)
+            }
+            repository.toggleSetCompletion(setId, completed)
+        }
     }
 
     fun deleteSet(set: ExerciseSet) {
@@ -279,21 +379,21 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
         }
     }
 
-    // Quick increment/decrement
-    fun incrementReps(set: ExerciseSet) {
-        viewModelScope.launch { repository.updateSetValues(set.id, set.reps + 1, set.weight, set.miorep) }
-    }
-
-    fun decrementReps(set: ExerciseSet) {
-        viewModelScope.launch { if (set.reps > 0) repository.updateSetValues(set.id, set.reps - 1, set.weight, set.miorep) }
-    }
-
-    fun incrementWeight(set: ExerciseSet, increment: Float = 1.25f) {
-        viewModelScope.launch { repository.updateSetValues(set.id, set.reps, set.weight + increment, set.miorep) }
-    }
-
-    fun decrementWeight(set: ExerciseSet, decrement: Float = 1.25f) {
-        viewModelScope.launch { if (set.weight >= decrement) repository.updateSetValues(set.id, set.reps, set.weight - decrement, set.miorep) }
+    /** Applique la charge suggérée à toutes les séries non validées de l'exercice. */
+    fun applySuggestedWeight(exerciseWithSets: ExerciseWithSets, weight: Float, reps: Int?) {
+        viewModelScope.launch {
+            exerciseWithSets.sets.filterNot { it.isCompleted }.forEach { set ->
+                updateSetJobs.remove(set.id)?.cancel()
+                pendingUpdates.remove(set.id)
+                repository.updateSetValues(
+                    setId = set.id,
+                    reps = reps?.takeIf { it > 0 } ?: set.reps,
+                    weight = weight,
+                    miorep = set.miorep
+                )
+            }
+            _uiMessage.emit("Charge appliquée : ${formatKg(weight)} kg")
+        }
     }
 
     // ────────────────────────────────────────────────
@@ -308,7 +408,7 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
         if (exerciseName in announcedPRs || weight <= 0f) return
         viewModelScope.launch {
             val historicalMaxWeight = repository.getMaxWeightForExercise(exerciseName)
-            val historicalMax1RM   = repository.getBest1RMForExercise(exerciseName)
+            val historicalMax1RM = repository.getBest1RMForExercise(exerciseName)
             val current1RM = calculate1RM(weight, reps, miorep)
             when {
                 historicalMaxWeight > 0f && weight > historicalMaxWeight -> {
@@ -325,11 +425,11 @@ class WorkoutViewModel(private val repository: GymRepository) : ViewModel() {
 
     // Factory
     companion object {
-        fun provideFactory(repository: GymRepository): ViewModelProvider.Factory {
+        fun provideFactory(repository: GymRepository, settingsManager: SettingsManager): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return WorkoutViewModel(repository) as T
+                    return WorkoutViewModel(repository, settingsManager) as T
                 }
             }
         }

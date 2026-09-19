@@ -34,6 +34,7 @@ class RestTimerService : Service() {
         const val ACTION_START = "com.gymtracker.app.START_TIMER"
         const val ACTION_STOP = "com.gymtracker.app.STOP_TIMER"
         const val EXTRA_SECONDS = "extra_seconds"
+        const val EXTRA_KEY = "extra_key"
 
         private val _remainingSeconds = MutableStateFlow<Int?>(null)
         val remainingSeconds: StateFlow<Int?> = _remainingSeconds.asStateFlow()
@@ -45,15 +46,36 @@ class RestTimerService : Service() {
         private val _timerFinished = MutableStateFlow(false)
         val timerFinished: StateFlow<Boolean> = _timerFinished.asStateFlow()
 
+        /** Série qui a déclenché le repos en cours (null = aucun) */
+        private val _activeKey = MutableStateFlow<Long?>(null)
+        val activeKey: StateFlow<Long?> = _activeKey.asStateFlow()
+
+        /**
+         * Génération du décompte courant : permet à une instance de service en
+         * cours de destruction de ne pas effacer l'état d'un décompte plus récent.
+         */
+        private var generation: Int = 0
+
         fun resetFinishedState() {
             _timerFinished.value = false
         }
 
-        fun startTimer(context: Context, seconds: Int) {
+        /**
+         * Démarre (ou redémarre) le décompte.
+         *
+         * [key] identifie la série à l'origine du repos. Relancer avec la même clé
+         * alors que le décompte tourne déjà ne fait rien (recomposition, retour sur
+         * l'écran...), tandis qu'une nouvelle clé redémarre le repos sans passer par
+         * un stop + start — c'est ce stop intermédiaire qui annulait le timer quand
+         * deux séries étaient cochées coup sur coup.
+         */
+        fun startTimer(context: Context, seconds: Int, key: Long = -1L) {
+            if (_isRunning.value && _activeKey.value == key) return
             _timerFinished.value = false
             val intent = Intent(context, RestTimerService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_SECONDS, seconds)
+                putExtra(EXTRA_KEY, key)
             }
             context.startForegroundService(intent)
         }
@@ -68,6 +90,9 @@ class RestTimerService : Service() {
 
     private val binder = LocalBinder()
     private var countDownTimer: CountDownTimer? = null
+
+    /** Génération du décompte porté par cette instance de service */
+    private var myGeneration: Int = 0
     private var totalSeconds: Int = 0
     private var mediaPlayer: MediaPlayer? = null
 
@@ -86,7 +111,7 @@ class RestTimerService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val seconds = intent.getIntExtra(EXTRA_SECONDS, 180)
-                startCountdown(seconds)
+                startCountdown(seconds, intent.getLongExtra(EXTRA_KEY, -1L))
             }
             ACTION_STOP -> {
                 stopCountdown()
@@ -131,26 +156,31 @@ class RestTimerService : Service() {
         notificationManager.createNotificationChannel(finishedChannel)
     }
 
-    private fun startCountdown(seconds: Int) {
+    private fun startCountdown(seconds: Int, key: Long) {
         // Arrêter le timer précédent s'il existe
         countDownTimer?.cancel()
 
+        generation++
+        myGeneration = generation
         totalSeconds = seconds
         _remainingSeconds.value = seconds
         _isRunning.value = true
         _timerFinished.value = false
+        _activeKey.value = key
 
         // Démarrer le service en premier plan
         startForeground(NOTIFICATION_ID_TIMER, createTimerNotification(seconds))
 
         countDownTimer = object : CountDownTimer((seconds * 1000).toLong(), 1000) {
             override fun onTick(millisUntilFinished: Long) {
+                if (myGeneration != generation) return
                 val remaining = (millisUntilFinished / 1000).toInt()
                 _remainingSeconds.value = remaining
                 updateNotification(remaining)
             }
 
             override fun onFinish() {
+                if (myGeneration != generation) return
                 _remainingSeconds.value = 0
                 _isRunning.value = false
                 onTimerFinished()
@@ -161,8 +191,11 @@ class RestTimerService : Service() {
     private fun stopCountdown() {
         countDownTimer?.cancel()
         countDownTimer = null
-        _remainingSeconds.value = null
-        _isRunning.value = false
+        if (myGeneration == generation) {
+            _remainingSeconds.value = null
+            _isRunning.value = false
+            _activeKey.value = null
+        }
 
         val notificationManager = getSystemService(NotificationManager::class.java)
         notificationManager.cancel(NOTIFICATION_ID_TIMER)
@@ -229,6 +262,7 @@ class RestTimerService : Service() {
         // Signaler à l'UI que le timer est terminé
         _timerFinished.value = true
         _remainingSeconds.value = null
+        _activeKey.value = null
 
         // Arrêter le service
         stopSelf()
@@ -329,7 +363,11 @@ class RestTimerService : Service() {
         countDownTimer?.cancel()
         mediaPlayer?.release()
         mediaPlayer = null
-        _remainingSeconds.value = null
-        _isRunning.value = false
+        // Ne pas effacer l'état si un décompte plus récent a déjà pris la main
+        if (myGeneration == generation) {
+            _remainingSeconds.value = null
+            _isRunning.value = false
+            _activeKey.value = null
+        }
     }
 }

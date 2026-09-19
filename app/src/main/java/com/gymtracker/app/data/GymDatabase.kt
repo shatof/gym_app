@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.gymtracker.app.data.dao.ExerciseDao
 import com.gymtracker.app.data.dao.ExerciseSetDao
 import com.gymtracker.app.data.dao.MeasurementDao
@@ -26,7 +28,7 @@ import com.gymtracker.app.data.model.Workout
         TemplateExercise::class,
         Measurement::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class GymDatabase : RoomDatabase() {
@@ -41,6 +43,27 @@ abstract class GymDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: GymDatabase? = null
+
+        /**
+         * v5 -> v6
+         *  - exercise_sets.rir : répétitions en réserve (pour l'heuristique de progression)
+         *  - workouts.templateId : type de séance, pour retrouver la dernière séance du même type
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE exercise_sets ADD COLUMN rir INTEGER")
+                db.execSQL("ALTER TABLE workouts ADD COLUMN templateId INTEGER")
+                // Rattacher les séances existantes à leur template par correspondance de nom
+                db.execSQL(
+                    """
+                    UPDATE workouts SET templateId = (
+                        SELECT t.id FROM session_templates t WHERE t.name = workouts.name LIMIT 1
+                    )
+                    WHERE name IS NOT NULL AND name != ''
+                    """
+                )
+            }
+        }
         
         fun getDatabase(context: Context): GymDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -49,6 +72,7 @@ abstract class GymDatabase : RoomDatabase() {
                     GymDatabase::class.java,
                     "gym_tracker_database"
                 )
+                    .addMigrations(MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
