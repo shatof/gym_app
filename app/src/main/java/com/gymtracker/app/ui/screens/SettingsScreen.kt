@@ -36,7 +36,9 @@ import com.gymtracker.app.data.model.ExportData
 import com.gymtracker.app.data.model.TemplateExportData
 import com.gymtracker.app.data.repository.GymRepository
 import com.gymtracker.app.ui.theme.*
-import com.gymtracker.app.util.matchesSearch
+import com.gymtracker.app.ui.components.TypoCorrectionPrompt
+import com.gymtracker.app.util.ExerciseNameCheck
+import com.gymtracker.app.util.ExerciseNames
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -64,6 +66,16 @@ fun SettingsScreen(
     val loadIncrementKg by settingsManager.loadIncrementKg.collectAsState(initial = 1.25f)
     val staleWorkoutHours by settingsManager.staleWorkoutHours.collectAsState(initial = 6)
     val trackRir by settingsManager.trackRir.collectAsState(initial = true)
+    val trackMiorep by settingsManager.trackMiorep.collectAsState(initial = true)
+    val showSuggestions by settingsManager.showSuggestions.collectAsState(initial = true)
+    val showPrCelebration by settingsManager.showPrCelebration.collectAsState(initial = true)
+    val plateCalculatorEnabled by settingsManager.plateCalculatorEnabled.collectAsState(initial = true)
+    val barWeightKg by settingsManager.barWeightKg.collectAsState(initial = 20f)
+    val showWeeklyGoals by settingsManager.showWeeklyGoals.collectAsState(initial = true)
+    val restTimerEnabled by settingsManager.restTimerEnabled.collectAsState(initial = true)
+    val restTimerSound by settingsManager.restTimerSound.collectAsState(initial = true)
+    val restTimerVibration by settingsManager.restTimerVibration.collectAsState(initial = true)
+    val defaultRestSeconds by settingsManager.defaultRestSeconds.collectAsState(initial = 180)
 
     var showAddExerciseDialog by remember { mutableStateOf(false) }
     var exerciseToRemove by remember { mutableStateOf<String?>(null) }
@@ -118,7 +130,7 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Paramètres") },
+                title = { Text("Réglages", style = MaterialTheme.typography.headlineSmall) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Background,
                     titleContentColor = OnBackground
@@ -272,6 +284,7 @@ fun SettingsScreen(
                                 ColorOption(
                                     color = color,
                                     isSelected = themeColor == color,
+                                    dark = isDarkTheme,
                                     onClick = {
                                         scope.launch {
                                             settingsManager.setThemeColor(color)
@@ -329,92 +342,74 @@ fun SettingsScreen(
                 }
             }
 
-            // Section Entraînement
+            // Section Séance : ce qui s'affiche pendant l'entraînement
             item {
-                SettingsSection(title = "Entraînement") {
-                    // Objectif séances/semaine
-                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.CalendarToday, contentDescription = null, tint = Primary)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text("Objectif séances / semaine", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            }
-                            Text("$weeklySessionsGoal", style = MaterialTheme.typography.titleMedium, color = Primary, fontWeight = FontWeight.Bold)
-                        }
-                        Slider(
-                            value = weeklySessionsGoal.toFloat(),
-                            onValueChange = { scope.launch { settingsManager.setWeeklySessionsGoal(it.toInt()) } },
-                            valueRange = 1f..7f,
-                            steps = 5,
-                            colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("1", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
-                            Text("7", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
-                        }
-                    }
+                SettingsSection(title = "Séance") {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Speed,
+                        title = "Suivre le RIR",
+                        subtitle = "Reps encore en réserve sous chaque série, reprises d'une séance à l'autre",
+                        checked = trackRir,
+                        onCheckedChange = { scope.launch { settingsManager.setTrackRir(it) } }
+                    )
 
                     Divider(color = SurfaceVariant)
 
-                    // Objectif minutes/semaine
-                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Timer, contentDescription = null, tint = Primary)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text("Objectif temps / semaine", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                            }
-                            Text("$weeklyMinutesGoal min", style = MaterialTheme.typography.titleMedium, color = Primary, fontWeight = FontWeight.Bold)
-                        }
-                        Slider(
-                            value = weeklyMinutesGoal.toFloat(),
-                            onValueChange = { scope.launch { settingsManager.setWeeklyMinutesGoal((it / 15).toInt() * 15) } },
-                            valueRange = 30f..360f,
-                            colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("30 min", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
-                            Text("6h", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
-                        }
-                    }
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Bolt,
+                        title = "Suivre les mioreps",
+                        subtitle = "Champ mio sous chaque série (1 miorep = 1/3 de rep)",
+                        checked = trackMiorep,
+                        onCheckedChange = { scope.launch { settingsManager.setTrackMiorep(it) } }
+                    )
 
                     Divider(color = SurfaceVariant)
 
-                    // Suivi du RIR
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                            Icon(Icons.Default.Speed, contentDescription = null, tint = Primary)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text("Suivre le RIR", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                                Text(
-                                    "Colonne RIR dans les séries : alimente les suggestions de progression",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = OnSurfaceVariant
-                                )
+                    SettingsSwitchRow(
+                        icon = Icons.Default.TrendingUp,
+                        title = "Suggestions de progression",
+                        subtitle = "Objectif de charge proposé sur chaque exercice",
+                        checked = showSuggestions,
+                        onCheckedChange = { scope.launch { settingsManager.setShowSuggestions(it) } }
+                    )
+
+                    Divider(color = SurfaceVariant)
+
+                    SettingsSwitchRow(
+                        icon = Icons.Default.EmojiEvents,
+                        title = "Célébrer les records",
+                        subtitle = "Bannière quand un record de charge ou de 1RM est battu",
+                        checked = showPrCelebration,
+                        onCheckedChange = { scope.launch { settingsManager.setShowPrCelebration(it) } }
+                    )
+
+                    Divider(color = SurfaceVariant)
+
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Calculate,
+                        title = "Calculateur de disques",
+                        subtitle = "Bouton sur chaque exercice : quels disques mettre (20, 15, 10, 5, 2,5, 1,25 kg)",
+                        checked = plateCalculatorEnabled,
+                        onCheckedChange = { scope.launch { settingsManager.setPlateCalculatorEnabled(it) } }
+                    )
+
+                    if (plateCalculatorEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(start = 36.dp, bottom = 8.dp)) {
+                            Text("Barre par défaut", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                com.gymtracker.app.util.PlateCalculator.BAR_CHOICES.forEach { bar ->
+                                    FilterChip(
+                                        selected = barWeightKg == bar,
+                                        onClick = { scope.launch { settingsManager.setBarWeightKg(bar) } },
+                                        label = { Text(com.gymtracker.app.ui.components.barLabel(bar)) }
+                                    )
+                                }
                             }
                         }
-                        Switch(
-                            checked = trackRir,
-                            onCheckedChange = { scope.launch { settingsManager.setTrackRir(it) } },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Primary,
-                                checkedTrackColor = Primary.copy(alpha = 0.5f)
-                            )
-                        )
                     }
 
                     Divider(color = SurfaceVariant)
@@ -422,7 +417,7 @@ fun SettingsScreen(
                     // Incrément de charge
                     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.TrendingUp, contentDescription = null, tint = Primary)
+                            Icon(Icons.Default.FitnessCenter, contentDescription = null, tint = Primary)
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text("Incrément de charge", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
@@ -443,7 +438,7 @@ fun SettingsScreen(
                                     label = { Text(label) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = Primary,
-                                        selectedLabelColor = androidx.compose.ui.graphics.Color.White
+                                        selectedLabelColor = OnPrimary
                                     )
                                 )
                             }
@@ -479,6 +474,148 @@ fun SettingsScreen(
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("1h", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
                             Text("24h", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
+                        }
+                    }
+                }
+            }
+
+            // Section Timer de repos
+            item {
+                SettingsSection(title = "Timer de repos") {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Timer,
+                        title = "Lancer le timer",
+                        subtitle = "Décompte de repos quand une série est validée",
+                        checked = restTimerEnabled,
+                        onCheckedChange = { scope.launch { settingsManager.setRestTimerEnabled(it) } }
+                    )
+
+                    // Les options du timer n'ont de sens que s'il est actif
+                    if (restTimerEnabled) {
+                        Divider(color = SurfaceVariant)
+
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.HourglassBottom, contentDescription = null, tint = Primary)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text("Repos par défaut", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Proposé quand tu ajoutes un exercice ou un exercice de template",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = OnSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                SettingsManager.REST_DURATION_CHOICES.forEach { seconds ->
+                                    FilterChip(
+                                        selected = defaultRestSeconds == seconds,
+                                        onClick = { scope.launch { settingsManager.setDefaultRestSeconds(seconds) } },
+                                        label = { Text(formatRestDuration(seconds)) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = Primary,
+                                            selectedLabelColor = OnPrimary
+                                        )
+                                    )
+                                }
+                            }
+                        }
+
+                        Divider(color = SurfaceVariant)
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.VolumeUp,
+                            title = "Son à la fin",
+                            subtitle = "Sonnerie quand le repos est terminé",
+                            checked = restTimerSound,
+                            onCheckedChange = { scope.launch { settingsManager.setRestTimerSound(it) } }
+                        )
+
+                        Divider(color = SurfaceVariant)
+
+                        SettingsSwitchRow(
+                            icon = Icons.Default.Vibration,
+                            title = "Vibration à la fin",
+                            subtitle = "Le téléphone vibre quand le repos est terminé",
+                            checked = restTimerVibration,
+                            onCheckedChange = { scope.launch { settingsManager.setRestTimerVibration(it) } }
+                        )
+                    }
+                }
+            }
+
+            // Section Objectifs
+            item {
+                SettingsSection(title = "Objectifs") {
+                    SettingsSwitchRow(
+                        icon = Icons.Default.Flag,
+                        title = "Objectifs de la semaine",
+                        subtitle = "Carte de progression hebdomadaire sur l'accueil",
+                        checked = showWeeklyGoals,
+                        onCheckedChange = { scope.launch { settingsManager.setShowWeeklyGoals(it) } }
+                    )
+
+                    if (showWeeklyGoals) {
+                        Divider(color = SurfaceVariant)
+
+                        // Objectif séances/semaine
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.CalendarToday, contentDescription = null, tint = Primary)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text("Séances / semaine", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                }
+                                Text("$weeklySessionsGoal", style = MaterialTheme.typography.titleMedium, color = Primary, fontWeight = FontWeight.Bold)
+                            }
+                            Slider(
+                                value = weeklySessionsGoal.toFloat(),
+                                onValueChange = { scope.launch { settingsManager.setWeeklySessionsGoal(it.toInt()) } },
+                                valueRange = 1f..7f,
+                                steps = 5,
+                                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("1", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
+                                Text("7", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
+                            }
+                        }
+
+                        Divider(color = SurfaceVariant)
+
+                        // Objectif minutes/semaine
+                        Column(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Schedule, contentDescription = null, tint = Primary)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text("Temps / semaine", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                }
+                                Text("$weeklyMinutesGoal min", style = MaterialTheme.typography.titleMedium, color = Primary, fontWeight = FontWeight.Bold)
+                            }
+                            Slider(
+                                value = weeklyMinutesGoal.toFloat(),
+                                onValueChange = { scope.launch { settingsManager.setWeeklyMinutesGoal((it / 15).toInt() * 15) } },
+                                valueRange = 30f..360f,
+                                colors = SliderDefaults.colors(thumbColor = Primary, activeTrackColor = Primary)
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("30 min", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
+                                Text("6h", style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -561,10 +698,33 @@ fun SettingsScreen(
     if (showAddExerciseDialog) {
         var newExercise by remember { mutableStateOf("") }
         var expanded by remember { mutableStateOf(false) }
+        var typoSuggestion by remember { mutableStateOf<String?>(null) }
 
-        val filteredExercises = SettingsManager.ALL_EXERCISES.filter {
-            matchesSearch(it, newExercise) && !commonExercises.contains(it)
-        }.take(6)
+        // Suggestions tolérantes aux fautes, sans ceux déjà dans la liste
+        val filteredExercises = remember(newExercise, commonExercises) {
+            ExerciseNames.suggest(
+                query = newExercise,
+                favorites = emptyList(),
+                history = emptyList(),
+                catalog = SettingsManager.ALL_EXERCISES,
+                exclude = commonExercises + newExercise
+            ).map { it.name }
+        }
+        val addExercise: (String) -> Unit = { name ->
+            scope.launch { settingsManager.addCommonExercise(name) }
+            showAddExerciseDialog = false
+        }
+        val submit: () -> Unit = {
+            val typed = newExercise.trim()
+            when (val check = ExerciseNames.check(typed, commonExercises + SettingsManager.ALL_EXERCISES)) {
+                is ExerciseNameCheck.Known -> addExercise(check.canonical)
+                is ExerciseNameCheck.LikelyTypo -> {
+                    typoSuggestion = check.suggestion
+                    expanded = false
+                }
+                ExerciseNameCheck.New -> addExercise(typed)
+            }
+        }
 
         AlertDialog(
             onDismissRequest = { showAddExerciseDialog = false },
@@ -580,6 +740,7 @@ fun SettingsScreen(
                             onValueChange = {
                                 newExercise = it
                                 expanded = true
+                                typoSuggestion = null
                             },
                             label = { Text("Nom de l'exercice") },
                             singleLine = true,
@@ -598,24 +759,28 @@ fun SettingsScreen(
                                     onClick = {
                                         newExercise = suggestion
                                         expanded = false
+                                        typoSuggestion = null
                                     }
                                 )
                             }
                         }
                     }
+
+                    typoSuggestion?.let { suggestion ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        TypoCorrectionPrompt(
+                            typed = newExercise.trim(),
+                            suggestion = suggestion,
+                            onUseSuggestion = { addExercise(suggestion) },
+                            onKeepTyped = { addExercise(newExercise.trim()) }
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        if (newExercise.isNotBlank()) {
-                            scope.launch {
-                                settingsManager.addCommonExercise(newExercise.trim())
-                            }
-                            showAddExerciseDialog = false
-                        }
-                    },
-                    enabled = newExercise.isNotBlank()
+                    onClick = submit,
+                    enabled = newExercise.isNotBlank() && typoSuggestion == null
                 ) {
                     Text("Ajouter")
                 }
@@ -769,6 +934,51 @@ private fun SettingsSection(
     }
 }
 
+/** Ligne de réglage on/off : icône, titre, explication, interrupteur. */
+@Composable
+private fun SettingsSwitchRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, contentDescription = null, tint = if (checked) Primary else OnSurfaceVariant)
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Primary,
+                checkedTrackColor = Primary.copy(alpha = 0.5f)
+            )
+        )
+    }
+}
+
+/** 90 -> « 1 min 30 », 120 -> « 2 min » */
+private fun formatRestDuration(seconds: Int): String {
+    val minutes = seconds / 60
+    val rest = seconds % 60
+    return when {
+        minutes == 0 -> "${rest} s"
+        rest == 0 -> "$minutes min"
+        else -> "$minutes min $rest"
+    }
+}
+
 @Composable
 private fun SettingsItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -813,17 +1023,13 @@ private fun SettingsItem(
 private fun ColorOption(
     color: ThemeColor,
     isSelected: Boolean,
+    dark: Boolean,
     onClick: () -> Unit
 ) {
-    val colorValue = when (color) {
-        ThemeColor.GREEN -> ThemeColors.GreenPrimary
-        ThemeColor.BLUE -> ThemeColors.BluePrimary
-        ThemeColor.PURPLE -> ThemeColors.PurplePrimary
-        ThemeColor.PINK -> ThemeColors.PinkPrimary
-        ThemeColor.ORANGE -> ThemeColors.OrangePrimary
-        ThemeColor.RED -> ThemeColors.RedPrimary
-        ThemeColor.TEAL -> ThemeColors.TealPrimary
-    }
+    // La pastille montre l'accent tel qu'il apparaîtra dans l'app (ton dérivé
+    // pour le thème courant), pas la teinte de base brute
+    val palette = remember(color, dark) { PaletteBuilder.build(ThemeColors.base(color), dark) }
+    val colorValue = palette.primary
 
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -847,7 +1053,7 @@ private fun ColorOption(
                 Icon(
                     Icons.Default.Check,
                     contentDescription = "Sélectionné",
-                    tint = Color.White,
+                    tint = palette.onPrimary,
                     modifier = Modifier.size(24.dp)
                 )
             }

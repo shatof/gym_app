@@ -11,12 +11,14 @@ import com.gymtracker.app.data.dao.ExerciseSetDao
 import com.gymtracker.app.data.dao.MeasurementDao
 import com.gymtracker.app.data.dao.SessionTemplateDao
 import com.gymtracker.app.data.dao.TemplateExerciseDao
+import com.gymtracker.app.data.dao.TemplateFolderDao
 import com.gymtracker.app.data.dao.WorkoutDao
 import com.gymtracker.app.data.model.Exercise
 import com.gymtracker.app.data.model.ExerciseSet
 import com.gymtracker.app.data.model.Measurement
 import com.gymtracker.app.data.model.SessionTemplate
 import com.gymtracker.app.data.model.TemplateExercise
+import com.gymtracker.app.data.model.TemplateFolder
 import com.gymtracker.app.data.model.Workout
 
 @Database(
@@ -26,9 +28,10 @@ import com.gymtracker.app.data.model.Workout
         ExerciseSet::class,
         SessionTemplate::class,
         TemplateExercise::class,
-        Measurement::class
+        Measurement::class,
+        TemplateFolder::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class GymDatabase : RoomDatabase() {
@@ -39,6 +42,7 @@ abstract class GymDatabase : RoomDatabase() {
     abstract fun sessionTemplateDao(): SessionTemplateDao
     abstract fun templateExerciseDao(): TemplateExerciseDao
     abstract fun measurementDao(): MeasurementDao
+    abstract fun templateFolderDao(): TemplateFolderDao
 
     companion object {
         @Volatile
@@ -64,7 +68,27 @@ abstract class GymDatabase : RoomDatabase() {
                 )
             }
         }
-        
+
+        /**
+         * v6 -> v7
+         *  - template_folders : dossiers de séances (PPL, Upper/Lower...)
+         *  - session_templates.folderId : dossier de la séance (null = racine)
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS template_folders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """
+                )
+                db.execSQL("ALTER TABLE session_templates ADD COLUMN folderId INTEGER")
+            }
+        }
+
         fun getDatabase(context: Context): GymDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -72,7 +96,7 @@ abstract class GymDatabase : RoomDatabase() {
                     GymDatabase::class.java,
                     "gym_tracker_database"
                 )
-                    .addMigrations(MIGRATION_5_6)
+                    .addMigrations(MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

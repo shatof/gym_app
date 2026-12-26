@@ -17,7 +17,8 @@ class GymTrackerApp : Application() {
             database.exerciseSetDao(),
             database.sessionTemplateDao(),
             database.templateExerciseDao(),
-            database.measurementDao()
+            database.measurementDao(),
+            database.templateFolderDao()
         )
     }
 

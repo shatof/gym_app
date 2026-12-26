@@ -1,6 +1,9 @@
 package com.gymtracker.app.ui.navigation
 
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -22,7 +25,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun GymTrackerNavigation(
     repository: GymRepository
@@ -34,6 +37,8 @@ fun GymTrackerNavigation(
     // Observer et appliquer les paramètres de thème
     val isDarkTheme by settingsManager.isDarkTheme.collectAsState(initial = true)
     val themeColor by settingsManager.themeColor.collectAsState(initial = com.gymtracker.app.data.ThemeColor.GREEN)
+    val defaultRestSeconds by settingsManager.defaultRestSeconds.collectAsState(initial = 180)
+    val commonExercises by settingsManager.commonExercises.collectAsState(initial = SettingsManager.DEFAULT_EXERCISES)
 
     // Appliquer le thème
     LaunchedEffect(isDarkTheme) {
@@ -52,7 +57,7 @@ fun GymTrackerNavigation(
         factory = ProgressViewModel.provideFactory(repository)
     )
     val templateViewModel: TemplateViewModel = viewModel(
-        factory = TemplateViewModel.provideFactory(repository)
+        factory = TemplateViewModel.provideFactory(repository, settingsManager)
     )
     val profileViewModel: ProfileViewModel = viewModel(
         factory = ProfileViewModel.provideFactory(repository)
@@ -124,7 +129,13 @@ fun GymTrackerNavigation(
                                 contentDescription = screen.title
                             )
                         },
-                        label = { Text(screen.title) },
+                        label = {
+                            Text(
+                                screen.title,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        },
                         selected = pagerState.currentPage == index,
                         onClick = {
                             scope.launch {
@@ -135,21 +146,29 @@ fun GymTrackerNavigation(
                             }
                         },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Primary,
+                            selectedIconColor = OnPrimaryContainer,
                             selectedTextColor = Primary,
                             unselectedIconColor = OnSurfaceVariant,
                             unselectedTextColor = OnSurfaceVariant,
-                            indicatorColor = Primary.copy(alpha = 0.2f)
+                            indicatorColor = PrimaryContainer
                         )
                     )
                 }
             }
         },
-        containerColor = Background
+        containerColor = Background,
+        // Chaque écran gère lui-même la barre d'état via sa barre de titre :
+        // le Scaffold extérieur ne doit pas l'ajouter une deuxième fois
+        // (c'était le grand vide au-dessus des titres).
+        contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { innerPadding ->
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier.padding(innerPadding),
+            // La barre de navigation du bas couvre déjà les boutons système :
+            // les écrans n'ont plus à réserver cet espace eux-mêmes.
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
             key = { screens[it].route }
         ) { page ->
             when (screens[page]) {
@@ -157,7 +176,11 @@ fun GymTrackerNavigation(
                     viewModel = workoutViewModel,
                     settingsManager = settingsManager
                 )
-                Screen.Templates -> TemplateScreen(viewModel = templateViewModel)
+                Screen.Templates -> TemplateScreen(
+                    viewModel = templateViewModel,
+                    defaultRestSeconds = defaultRestSeconds,
+                    commonExercises = commonExercises
+                )
                 Screen.History -> HistoryScreen(viewModel = workoutViewModel)
                 Screen.Progress -> ProgressScreen(
                     viewModel = progressViewModel,

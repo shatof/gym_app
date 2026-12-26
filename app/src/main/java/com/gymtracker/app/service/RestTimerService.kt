@@ -7,6 +7,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -18,6 +25,7 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.gymtracker.app.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -35,6 +43,24 @@ class RestTimerService : Service() {
         const val ACTION_STOP = "com.gymtracker.app.STOP_TIMER"
         const val EXTRA_SECONDS = "extra_seconds"
         const val EXTRA_KEY = "extra_key"
+        const val EXTRA_SOUND = "extra_sound"
+        const val EXTRA_VIBRATE = "extra_vibrate"
+
+        /**
+         * Notification.EXTRA_REQUEST_PROMOTED_ONGOING (Android 16) : demande au
+         * système d'afficher la notification en « Live Update », avec une pastille
+         * du compte à rebours dans la barre d'état à côté de l'heure.
+         */
+        private const val EXTRA_REQUEST_PROMOTED_ONGOING = "android.requestPromotedOngoing"
+
+        /**
+         * Samsung One UI 8.5+ : la pastille et la Now Bar ignorent une Live Update
+         * « nue » d'une app non listée par Samsung. Cet extra la fait passer par le
+         * pipeline des notifications en direct (ne PAS poser ongoingActivityNoti.style,
+         * qui l'enverrait vers les cartes privées Samsung et annulerait la pastille).
+         */
+        private const val SAMSUNG_AUTOMATION = "android.ongoingActivityNoti.automation"
+        private const val SAMSUNG_AUTOMATION_PACKAGE = "android.ongoingActivityNoti.automationPackage"
 
         private val _remainingSeconds = MutableStateFlow<Int?>(null)
         val remainingSeconds: StateFlow<Int?> = _remainingSeconds.asStateFlow()
@@ -69,13 +95,21 @@ class RestTimerService : Service() {
          * un stop + start — c'est ce stop intermédiaire qui annulait le timer quand
          * deux séries étaient cochées coup sur coup.
          */
-        fun startTimer(context: Context, seconds: Int, key: Long = -1L) {
+        fun startTimer(
+            context: Context,
+            seconds: Int,
+            key: Long = -1L,
+            playSound: Boolean = true,
+            vibrate: Boolean = true
+        ) {
             if (_isRunning.value && _activeKey.value == key) return
             _timerFinished.value = false
             val intent = Intent(context, RestTimerService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_SECONDS, seconds)
                 putExtra(EXTRA_KEY, key)
+                putExtra(EXTRA_SOUND, playSound)
+                putExtra(EXTRA_VIBRATE, vibrate)
             }
             context.startForegroundService(intent)
         }
@@ -93,7 +127,13 @@ class RestTimerService : Service() {
 
     /** Génération du décompte porté par cette instance de service */
     private var myGeneration: Int = 0
+
+    // Alertes de fin du décompte en cours (réglages de l'utilisateur)
+    private var playSoundAtEnd = true
+    private var vibrateAtEnd = true
     private var totalSeconds: Int = 0
+    /** Heure de fin du repos (ms), pour le chronomètre système */
+    private var endTimeMillis: Long = 0L
     private var mediaPlayer: MediaPlayer? = null
 
     inner class LocalBinder : Binder() {
@@ -111,6 +151,8 @@ class RestTimerService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val seconds = intent.getIntExtra(EXTRA_SECONDS, 180)
+                playSoundAtEnd = intent.getBooleanExtra(EXTRA_SOUND, true)
+                vibrateAtEnd = intent.getBooleanExtra(EXTRA_VIBRATE, true)
                 startCountdown(seconds, intent.getLongExtra(EXTRA_KEY, -1L))
             }
             ACTION_STOP -> {
@@ -163,6 +205,7 @@ class RestTimerService : Service() {
         generation++
         myGeneration = generation
         totalSeconds = seconds
+        endTimeMillis = System.currentTimeMillis() + seconds * 1000L
         _remainingSeconds.value = seconds
         _isRunning.value = true
         _timerFinished.value = false
@@ -176,7 +219,13 @@ class RestTimerService : Service() {
                 if (myGeneration != generation) return
                 val remaining = (millisUntilFinished / 1000).toInt()
                 _remainingSeconds.value = remaining
-                updateNotification(remaining)
+                // Android 16 : le chronomètre système fait défiler la pastille tout seul.
+                // Republier la notification chaque seconde faisait redessiner pastille,
+                // Now Bar et volet par SystemUI (> 100 % CPU, téléphone qui rame) :
+                // on ne rafraîchit plus que la barre de progression, toutes les 15 s.
+                if (Build.VERSION.SDK_INT < 36 || remaining % 15 == 0) {
+                    updateNotification(remaining)
+                }
             }
 
             override fun onFinish() {
@@ -225,16 +274,64 @@ class RestTimerService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        return NotificationCompat.Builder(this, CHANNEL_ID_TIMER)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID_TIMER)
             .setContentTitle("⏱️ Repos en cours")
             .setContentText("Temps restant : $timeText")
-            .setSmallIcon(android.R.drawable.ic_menu_recent_history)
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_STOPWATCH)
             .setContentIntent(pendingIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Arrêter", stopPendingIntent)
             .setProgress(totalSeconds, totalSeconds - remainingSeconds, false)
-            .build()
+            // Chronomètre système : décompte jusqu'à la fin du repos
+            .setWhen(endTimeMillis)
+            .setShowWhen(true)
+            .setUsesChronometer(true)
+            .setChronometerCountDown(true)
+
+        if (Build.VERSION.SDK_INT >= 36) {
+            // Android 16 : Live Update → pastille du décompte à côté de l'heure
+            builder.setSmallIcon(android.R.drawable.ic_menu_recent_history)
+            // Texte fixe : le décompte est affiché par le chronomètre (rafraîchi par le système)
+            builder.setContentText("Repos de %d:%02d".format(totalSeconds / 60, totalSeconds % 60))
+            builder.addExtras(Bundle().apply {
+                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+                putBoolean(SAMSUNG_AUTOMATION, true)
+                putString(SAMSUNG_AUTOMATION_PACKAGE, packageName)
+            })
+            return builder.build()
+        }
+
+        // Avant Android 16 : seule l'icône apparaît dans la barre d'état,
+        // on y dessine donc le temps restant
+        builder.setSmallIcon(statusBarTimeIcon(remainingSeconds))
+        return builder.build()
+    }
+
+    /** Icône de barre d'état affichant le temps restant (« 1:30 », puis « 45 ») */
+    private fun statusBarTimeIcon(remainingSeconds: Int): IconCompat {
+        val size = (24 * resources.displayMetrics.density).toInt().coerceAtLeast(24)
+        val text = if (remainingSeconds >= 60) {
+            "%d:%02d".format(remainingSeconds / 60, remainingSeconds % 60)
+        } else {
+            remainingSeconds.toString()
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+            textSize = size * 0.9f
+        }
+        // Réduire la police jusqu'à ce que le texte tienne dans l'icône
+        while (paint.measureText(text) > size && paint.textSize > 6f) {
+            paint.textSize -= 1f
+        }
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val y = size / 2f - (paint.descent() + paint.ascent()) / 2f
+        canvas.drawText(text, size / 2f, y, paint)
+        return IconCompat.createWithBitmap(bitmap)
     }
 
     private fun updateNotification(remainingSeconds: Int) {
@@ -250,11 +347,9 @@ class RestTimerService : Service() {
         val notificationManager = getSystemService(NotificationManager::class.java)
         notificationManager.cancel(NOTIFICATION_ID_TIMER)
 
-        // Jouer le son d'alarme
-        playAlarmSound()
-
-        // Vibrer
-        vibrate()
+        // Son et vibration selon les réglages
+        if (playSoundAtEnd) playAlarmSound()
+        if (vibrateAtEnd) vibrate()
 
         // Envoyer la notification de fin
         sendFinishedNotification()
@@ -352,6 +447,9 @@ class RestTimerService : Service() {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setVibrate(longArrayOf(0, 500, 200, 500))
+            // Le canal sonne et vibre par défaut : si l'un des deux est coupé,
+            // la notification devient muette et le service gère seul l'alerte
+            .setSilent(!(playSoundAtEnd && vibrateAtEnd))
             .build()
 
         val notificationManager = getSystemService(NotificationManager::class.java)

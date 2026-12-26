@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import com.gymtracker.app.util.normalizeForSearch
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "gym_settings")
 
@@ -39,6 +40,20 @@ class SettingsManager(private val context: Context) {
         private val LOAD_INCREMENT_KG = floatPreferencesKey("load_increment_kg")
         private val STALE_WORKOUT_HOURS = intPreferencesKey("stale_workout_hours")
         private val TRACK_RIR = booleanPreferencesKey("track_rir")
+        private val TRACK_MIOREP = booleanPreferencesKey("track_miorep")
+        private val SHOW_SUGGESTIONS = booleanPreferencesKey("show_suggestions")
+        private val SHOW_PR_CELEBRATION = booleanPreferencesKey("show_pr_celebration")
+        private val SHOW_WEEKLY_GOALS = booleanPreferencesKey("show_weekly_goals")
+        private val REST_TIMER_ENABLED = booleanPreferencesKey("rest_timer_enabled")
+        private val REST_TIMER_SOUND = booleanPreferencesKey("rest_timer_sound")
+        private val REST_TIMER_VIBRATION = booleanPreferencesKey("rest_timer_vibration")
+        private val DEFAULT_REST_SECONDS = intPreferencesKey("default_rest_seconds")
+        private val LAST_TEMPLATE_FOLDER_ID = longPreferencesKey("last_template_folder_id")
+        private val PLATE_CALCULATOR_ENABLED = booleanPreferencesKey("plate_calculator_enabled")
+        private val BAR_WEIGHT_KG = floatPreferencesKey("bar_weight_kg")
+
+        /** Durées proposées pour le repos par défaut (secondes) */
+        val REST_DURATION_CHOICES = listOf(60, 90, 120, 180, 240)
 
         // Map mutable pour les mappings personnalisés (chargés au démarrage)
         private val customMuscleGroupMappings = mutableMapOf<String, MuscleGroup>()
@@ -46,106 +61,26 @@ class SettingsManager(private val context: Context) {
         // Texte d'accueil par défaut
         const val DEFAULT_WELCOME_TEXT = "let's gooooooo"
 
-        // Exercices par défaut proposés
+        // Exercices proposés en raccourci dans « Nouvel exercice »
+        // (personnalisables dans Réglages → Exercices par défaut)
         val DEFAULT_EXERCISES = listOf(
             "Développé couché",
+            "Développé incliné",
             "Squat",
             "Soulevé de terre",
+            "Tractions",
+            "Tirage vertical",
             "Rowing barre",
             "Développé épaules",
+            "Élévations latérales",
             "Curl biceps",
             "Extension triceps",
-            "Leg press"
-        )
-
-        // Grande liste d'exercices de musculation
-        val ALL_EXERCISES = listOf(
-            // Pectoraux
-            "Développé couché",
-            "Développé couché haltères",
-            "Développé incliné",
-            "Développé incliné haltères",
-            "Développé décliné",
-            "Écarté couché",
-            "Écarté incliné",
-            "Pec deck",
-            "Poulie vis-à-vis",
-            "Pompes",
-            "Dips pectoraux",
-
-            // Dos
-            "Tractions",
-            "Tractions supination",
-            "Tractions prise neutre",
-            "Rowing barre",
-            "Rowing haltère",
-            "Rowing T-bar",
-            "Tirage vertical",
-            "Tirage horizontal",
-            "Tirage poitrine",
-            "Pullover",
-            "Soulevé de terre",
-            "Shrugs",
-
-            // Épaules
-            "Développé épaules",
-            "Développé militaire",
-            "Développé Arnold",
-            "Élévations latérales",
-            "Élévations frontales",
-            "Oiseau",
-            "Face pull",
-            "Rowing menton",
-
-            // Biceps
-            "Curl biceps barre",
-            "Curl biceps haltères",
-            "Curl marteau",
-            "Curl pupitre",
-            "Curl incliné",
-            "Curl concentration",
-            "Curl poulie basse",
-
-            // Triceps
-            "Extension triceps",
-            "Extension triceps poulie",
-            "Barre au front",
-            "Dips triceps",
-            "Kickback",
-            "Extension nuque",
-            "Pushdown corde",
-
-            // Jambes
-            "Squat",
-            "Squat barre devant",
-            "Hack squat",
+            "Dips",
             "Leg press",
-            "Fentes",
-            "Fentes marchées",
             "Leg extension",
             "Leg curl",
-            "Leg curl assis",
-            "Soulevé de terre jambes tendues",
             "Hip thrust",
-            "Mollets debout",
-            "Mollets assis",
-            "Presse mollets",
-
-            // Abdominaux
-            "Crunch",
-            "Crunch inversé",
-            "Relevé de jambes",
-            "Planche",
-            "Russian twist",
-            "Ab wheel",
-            "Gainage latéral",
-
-            // Autres
-            "Burpees",
-            "Kettlebell swing",
-            "Clean and jerk",
-            "Snatch",
-            "Farmer walk"
+            "Crunch"
         )
 
         // Groupes musculaires
@@ -160,89 +95,215 @@ class SettingsManager(private val context: Context) {
             OTHER("Autre")
         }
 
-        // Mapping exercice -> groupe musculaire
-        val EXERCISE_TO_MUSCLE_GROUP: Map<String, MuscleGroup> = mapOf(
-            // Pectoraux
-            "Développé couché" to MuscleGroup.CHEST,
-            "Développé couché haltères" to MuscleGroup.CHEST,
-            "Développé incliné" to MuscleGroup.CHEST,
-            "Développé incliné haltères" to MuscleGroup.CHEST,
-            "Développé décliné" to MuscleGroup.CHEST,
-            "Écarté couché" to MuscleGroup.CHEST,
-            "Écarté incliné" to MuscleGroup.CHEST,
-            "Pec deck" to MuscleGroup.CHEST,
-            "Poulie vis-à-vis" to MuscleGroup.CHEST,
-            "Pompes" to MuscleGroup.CHEST,
-            "Dips pectoraux" to MuscleGroup.CHEST,
-
-            // Dos
-            "Tractions" to MuscleGroup.BACK,
-            "Tractions supination" to MuscleGroup.BACK,
-            "Tractions prise neutre" to MuscleGroup.BACK,
-            "Rowing barre" to MuscleGroup.BACK,
-            "Rowing haltère" to MuscleGroup.BACK,
-            "Rowing T-bar" to MuscleGroup.BACK,
-            "Tirage vertical" to MuscleGroup.BACK,
-            "Tirage horizontal" to MuscleGroup.BACK,
-            "Tirage poitrine" to MuscleGroup.BACK,
-            "Pullover" to MuscleGroup.BACK,
-            "Soulevé de terre" to MuscleGroup.BACK,
-            "Shrugs" to MuscleGroup.BACK,
-
-            // Épaules
-            "Développé épaules" to MuscleGroup.SHOULDERS,
-            "Développé militaire" to MuscleGroup.SHOULDERS,
-            "Développé Arnold" to MuscleGroup.SHOULDERS,
-            "Élévations latérales" to MuscleGroup.SHOULDERS,
-            "Élévations frontales" to MuscleGroup.SHOULDERS,
-            "Oiseau" to MuscleGroup.SHOULDERS,
-            "Face pull" to MuscleGroup.SHOULDERS,
-            "Rowing menton" to MuscleGroup.SHOULDERS,
-
-            // Biceps
-            "Curl biceps barre" to MuscleGroup.BICEPS,
-            "Curl biceps haltères" to MuscleGroup.BICEPS,
-            "Curl marteau" to MuscleGroup.BICEPS,
-            "Curl pupitre" to MuscleGroup.BICEPS,
-            "Curl incliné" to MuscleGroup.BICEPS,
-            "Curl concentration" to MuscleGroup.BICEPS,
-            "Curl poulie basse" to MuscleGroup.BICEPS,
-            "Curl biceps" to MuscleGroup.BICEPS,
-
-            // Triceps
-            "Extension triceps" to MuscleGroup.TRICEPS,
-            "Extension triceps poulie" to MuscleGroup.TRICEPS,
-            "Barre au front" to MuscleGroup.TRICEPS,
-            "Dips triceps" to MuscleGroup.TRICEPS,
-            "Kickback" to MuscleGroup.TRICEPS,
-            "Extension nuque" to MuscleGroup.TRICEPS,
-            "Pushdown corde" to MuscleGroup.TRICEPS,
-
-            // Jambes
-            "Squat" to MuscleGroup.LEGS,
-            "Squat barre devant" to MuscleGroup.LEGS,
-            "Hack squat" to MuscleGroup.LEGS,
-            "Leg press" to MuscleGroup.LEGS,
-            "Fentes" to MuscleGroup.LEGS,
-            "Fentes marchées" to MuscleGroup.LEGS,
-            "Leg extension" to MuscleGroup.LEGS,
-            "Leg curl" to MuscleGroup.LEGS,
-            "Leg curl assis" to MuscleGroup.LEGS,
-            "Soulevé de terre jambes tendues" to MuscleGroup.LEGS,
-            "Hip thrust" to MuscleGroup.LEGS,
-            "Mollets debout" to MuscleGroup.LEGS,
-            "Mollets assis" to MuscleGroup.LEGS,
-            "Presse mollets" to MuscleGroup.LEGS,
-
-            // Abdominaux
-            "Crunch" to MuscleGroup.ABS,
-            "Crunch inversé" to MuscleGroup.ABS,
-            "Relevé de jambes" to MuscleGroup.ABS,
-            "Planche" to MuscleGroup.ABS,
-            "Russian twist" to MuscleGroup.ABS,
-            "Ab wheel" to MuscleGroup.ABS,
-            "Gainage latéral" to MuscleGroup.ABS
+        /**
+         * Catalogue des exercices, rangés par groupe musculaire. C'est la seule
+         * source : la liste complète (autocomplétion) et le classement par
+         * groupe (statistiques) en sont dérivés.
+         */
+        val EXERCISE_CATALOG: Map<MuscleGroup, List<String>> = linkedMapOf(
+            MuscleGroup.CHEST to listOf(
+                "Développé couché",
+                "Développé couché haltères",
+                "Développé couché machine",
+                "Développé couché Smith",
+                "Développé incliné",
+                "Développé incliné haltères",
+                "Développé incliné machine",
+                "Développé incliné Smith",
+                "Développé décliné",
+                "Développé décliné haltères",
+                "Chest press",
+                "Écarté couché",
+                "Écarté incliné",
+                "Écarté poulie",
+                "Écarté poulie basse",
+                "Écarté poulie haute",
+                "Écarté machine",
+                "Pec deck",
+                "Poulie vis-à-vis",
+                "Pompes",
+                "Pompes déclinées",
+                "Pompes lestées",
+                "Dips",
+                "Dips pectoraux",
+                "Dips lestés",
+                "Svend press"
+            ),
+            MuscleGroup.BACK to listOf(
+                "Tractions",
+                "Tractions lestées",
+                "Tractions supination",
+                "Tractions prise neutre",
+                "Tractions assistées",
+                "Tirage vertical",
+                "Tirage vertical prise serrée",
+                "Tirage vertical prise neutre",
+                "Tirage vertical unilatéral",
+                "Tirage horizontal",
+                "Tirage horizontal unilatéral",
+                "Tirage poitrine",
+                "Tirage bras tendus",
+                "Rowing barre",
+                "Rowing haltère",
+                "Rowing T-bar",
+                "Rowing machine",
+                "Rowing poulie basse",
+                "Rowing Pendlay",
+                "Rowing poitrine appuyée",
+                "Seal row",
+                "Meadows row",
+                "Pullover",
+                "Pullover poulie",
+                "Soulevé de terre",
+                "Soulevé de terre sumo",
+                "Rack pull",
+                "Good morning",
+                "Banc lombaires",
+                "Extensions lombaires",
+                "Hyperextensions",
+                "Shrugs",
+                "Shrugs haltères"
+            ),
+            MuscleGroup.SHOULDERS to listOf(
+                "Développé épaules",
+                "Développé militaire",
+                "Développé militaire haltères",
+                "Développé épaules machine",
+                "Développé Arnold",
+                "Landmine press",
+                "Élévations latérales",
+                "Élévations latérales poulie",
+                "Élévations latérales machine",
+                "Élévations latérales unilatérales",
+                "Élévations frontales",
+                "Élévations frontales poulie",
+                "Oiseau",
+                "Oiseau poulie",
+                "Pec deck inversé",
+                "Face pull",
+                "Rowing menton",
+                "Y-raise"
+            ),
+            MuscleGroup.BICEPS to listOf(
+                "Curl biceps",
+                "Curl biceps barre",
+                "Curl biceps haltères",
+                "Curl barre EZ",
+                "Curl marteau",
+                "Curl marteau corde",
+                "Curl pupitre",
+                "Curl pupitre machine",
+                "Curl incliné",
+                "Curl concentration",
+                "Curl poulie basse",
+                "Curl poulie haute",
+                "Bayesian curl",
+                "Curl araignée",
+                "Curl Zottman",
+                "Curl inversé",
+                "Drag curl",
+                "Curl 21"
+            ),
+            MuscleGroup.TRICEPS to listOf(
+                "Extension triceps",
+                "Extension triceps poulie",
+                "Extension triceps corde",
+                "Extension unilatérale poulie",
+                "Pushdown barre",
+                "Pushdown corde",
+                "Extension nuque",
+                "Extension nuque poulie",
+                "Extension nuque haltère",
+                "Barre au front",
+                "Barre au front haltères",
+                "Skull crusher",
+                "Développé couché prise serrée",
+                "JM press",
+                "Dips triceps",
+                "Dips machine",
+                "Kickback",
+                "Kickback poulie"
+            ),
+            MuscleGroup.LEGS to listOf(
+                "Squat",
+                "Back squat",
+                "Squat barre devant",
+                "Squat goblet",
+                "Squat bulgare",
+                "Squat Smith",
+                "Squat pendule",
+                "Hack squat",
+                "Belt squat",
+                "Sissy squat",
+                "Leg press",
+                "Presse à cuisses",
+                "Presse 45°",
+                "Fentes",
+                "Fentes marchées",
+                "Fentes arrière",
+                "Step-up",
+                "Leg extension",
+                "Leg curl",
+                "Leg curl assis",
+                "Leg curl allongé",
+                "Nordic curl",
+                "Soulevé de terre jambes tendues",
+                "Soulevé de terre roumain",
+                "Hip thrust",
+                "Hip thrust machine",
+                "Pont fessier",
+                "Kickback fessiers poulie",
+                "Abducteurs machine",
+                "Adducteurs machine",
+                "Mollets debout",
+                "Mollets assis",
+                "Presse mollets"
+            ),
+            MuscleGroup.ABS to listOf(
+                "Crunch",
+                "Crunch poulie",
+                "Crunch machine",
+                "Crunch inversé",
+                "Crunch décliné",
+                "Sit-up",
+                "Relevé de jambes",
+                "Relevé de jambes suspendu",
+                "Relevé de genoux",
+                "Planche",
+                "Gainage latéral",
+                "Russian twist",
+                "Ab wheel",
+                "Dead bug",
+                "Pallof press",
+                "Woodchopper"
+            ),
+            MuscleGroup.OTHER to listOf(
+                "Curl poignets",
+                "Curl poignets inversé",
+                "Farmer walk",
+                "Kettlebell swing",
+                "Clean and jerk",
+                "Snatch",
+                "Burpees",
+                "Rameur",
+                "Vélo",
+                "Tapis de course",
+                "Elliptique",
+                "Corde à sauter"
+            )
         )
+
+        // Liste complète, dans l'ordre du catalogue
+        val ALL_EXERCISES: List<String> = EXERCISE_CATALOG.values.flatten().distinct()
+
+        // Mapping exercice -> groupe musculaire (premier groupe rencontré)
+        val EXERCISE_TO_MUSCLE_GROUP: Map<String, MuscleGroup> = buildMap {
+            EXERCISE_CATALOG.forEach { (group, names) -> names.forEach { putIfAbsent(it, group) } }
+        }
+
+        // Même mapping, indexé par nom normalisé (sans accents ni majuscules)
+        private val NORMALIZED_MUSCLE_GROUPS: Map<String, MuscleGroup> =
+            EXERCISE_TO_MUSCLE_GROUP.mapKeys { it.key.normalizeForSearch() }
 
         /**
          * Récupère le groupe musculaire d'un exercice
@@ -251,26 +312,35 @@ class SettingsManager(private val context: Context) {
             // Cherche d'abord dans les mappings personnalisés
             customMuscleGroupMappings[exerciseName]?.let { return it }
 
-            // Cherche une correspondance exacte dans les mappings par défaut
+            // Correspondance exacte, puis à la casse et aux accents près
             EXERCISE_TO_MUSCLE_GROUP[exerciseName]?.let { return it }
+            val key = exerciseName.normalizeForSearch()
+            NORMALIZED_MUSCLE_GROUPS[key]?.let { return it }
 
-            // Cherche une correspondance partielle (ignorer la casse)
-            val lowerName = exerciseName.lowercase()
-            for ((name, group) in EXERCISE_TO_MUSCLE_GROUP) {
-                if (lowerName.contains(name.lowercase()) || name.lowercase().contains(lowerName)) {
-                    return group
-                }
+            // Nom du catalogue contenu dans le nom : « Tractions lestées assistées »
+            // → « Tractions lestées ». Le plus long gagne, pour que « Leg curl
+            // allongé » reste aux jambes au lieu de partir avec un « curl » biceps.
+            NORMALIZED_MUSCLE_GROUPS.entries
+                .filter { key.contains(it.key) }
+                .maxByOrNull { it.key.length }
+                ?.let { return it.value }
+
+            // Nom partiel d'un exercice du catalogue : « Développé » → « Développé couché »
+            if (key.length >= 4) {
+                NORMALIZED_MUSCLE_GROUPS.entries.firstOrNull { it.key.contains(key) }?.let { return it.value }
             }
 
             // Détection par mots-clés
+            fun has(vararg words: String) = words.any { key.contains(it) }
             return when {
-                lowerName.contains("pec") || lowerName.contains("développé couché") || lowerName.contains("dips pec") || lowerName.contains("chest") -> MuscleGroup.CHEST
-                lowerName.contains("traction") || lowerName.contains("rowing") || lowerName.contains("tirage") || lowerName.contains("dos") -> MuscleGroup.BACK
-                lowerName.contains("épaule") || lowerName.contains("latéral") || lowerName.contains("militaire") -> MuscleGroup.SHOULDERS
-                lowerName.contains("bicep") || lowerName.contains("curl") -> MuscleGroup.BICEPS
-                lowerName.contains("tricep") || lowerName.contains("extension") || lowerName.contains("pushdown") -> MuscleGroup.TRICEPS
-                lowerName.contains("squat") || lowerName.contains("leg") || lowerName.contains("jambe") || lowerName.contains("fente") || lowerName.contains("mollet") || lowerName.contains("hip thrust") -> MuscleGroup.LEGS
-                lowerName.contains("abdos") || lowerName.contains("crunch") || lowerName.contains("planche") || lowerName.contains("gainage") -> MuscleGroup.ABS
+                has("lombaire") -> MuscleGroup.BACK
+                has("pec", "developpe couche", "ecarte", "dips", "chest") -> MuscleGroup.CHEST
+                has("traction", "rowing", "tirage", "dos", "shrug", "pull") -> MuscleGroup.BACK
+                has("epaule", "lateral", "militaire", "oiseau", "deltoide") -> MuscleGroup.SHOULDERS
+                has("bicep", "curl") -> MuscleGroup.BICEPS
+                has("tricep", "extension", "pushdown", "kickback") -> MuscleGroup.TRICEPS
+                has("squat", "leg", "jambe", "fente", "mollet", "hip thrust", "fessier", "adducteur", "abducteur", "presse") -> MuscleGroup.LEGS
+                has("abdo", "crunch", "planche", "gainage", "oblique") -> MuscleGroup.ABS
                 else -> MuscleGroup.OTHER
             }
         }
@@ -422,6 +492,80 @@ class SettingsManager(private val context: Context) {
     val trackRir: Flow<Boolean> = context.dataStore.data.map { it[TRACK_RIR] ?: true }
     suspend fun setTrackRir(value: Boolean) {
         context.dataStore.edit { it[TRACK_RIR] = value }
+    }
+
+    // Suivi des mioreps : affiche le champ mio dans les series
+    val trackMiorep: Flow<Boolean> = context.dataStore.data.map { it[TRACK_MIOREP] ?: true }
+    suspend fun setTrackMiorep(value: Boolean) {
+        context.dataStore.edit { it[TRACK_MIOREP] = value }
+    }
+
+    // ── Personnalisation de la séance ─────────────────────────────────
+    // Chaque fonction peut être coupée indépendamment : l'app reste utilisable
+    // en mode « simple » (poids, reps, validation) pour qui n'en veut pas plus.
+
+    // Bandeau d'objectif / suggestion de progression sur chaque exercice
+    val showSuggestions: Flow<Boolean> = context.dataStore.data.map { it[SHOW_SUGGESTIONS] ?: true }
+    suspend fun setShowSuggestions(value: Boolean) {
+        context.dataStore.edit { it[SHOW_SUGGESTIONS] = value }
+    }
+
+    // Bannière de célébration quand un record est battu
+    val showPrCelebration: Flow<Boolean> = context.dataStore.data.map { it[SHOW_PR_CELEBRATION] ?: true }
+    suspend fun setShowPrCelebration(value: Boolean) {
+        context.dataStore.edit { it[SHOW_PR_CELEBRATION] = value }
+    }
+
+    // Carte des objectifs hebdomadaires sur l'écran d'accueil
+    val showWeeklyGoals: Flow<Boolean> = context.dataStore.data.map { it[SHOW_WEEKLY_GOALS] ?: true }
+    suspend fun setShowWeeklyGoals(value: Boolean) {
+        context.dataStore.edit { it[SHOW_WEEKLY_GOALS] = value }
+    }
+
+    // ── Timer de repos ────────────────────────────────────────────────
+
+    // Lancer le timer en validant une série
+    val restTimerEnabled: Flow<Boolean> = context.dataStore.data.map { it[REST_TIMER_ENABLED] ?: true }
+    suspend fun setRestTimerEnabled(value: Boolean) {
+        context.dataStore.edit { it[REST_TIMER_ENABLED] = value }
+    }
+
+    // Sonnerie à la fin du repos
+    val restTimerSound: Flow<Boolean> = context.dataStore.data.map { it[REST_TIMER_SOUND] ?: true }
+    suspend fun setRestTimerSound(value: Boolean) {
+        context.dataStore.edit { it[REST_TIMER_SOUND] = value }
+    }
+
+    // Vibration à la fin du repos
+    val restTimerVibration: Flow<Boolean> = context.dataStore.data.map { it[REST_TIMER_VIBRATION] ?: true }
+    suspend fun setRestTimerVibration(value: Boolean) {
+        context.dataStore.edit { it[REST_TIMER_VIBRATION] = value }
+    }
+
+    // Calculateur de disques (bouton sur chaque exercice) et barre par défaut
+    val plateCalculatorEnabled: Flow<Boolean> = context.dataStore.data.map { it[PLATE_CALCULATOR_ENABLED] ?: true }
+    suspend fun setPlateCalculatorEnabled(value: Boolean) {
+        context.dataStore.edit { it[PLATE_CALCULATOR_ENABLED] = value }
+    }
+
+    val barWeightKg: Flow<Float> = context.dataStore.data.map { it[BAR_WEIGHT_KG] ?: 20f }
+    suspend fun setBarWeightKg(value: Float) {
+        context.dataStore.edit { it[BAR_WEIGHT_KG] = value }
+    }
+
+    /** Dernier dossier de séances ouvert (null = racine), rouvert automatiquement */
+    val lastTemplateFolderId: Flow<Long?> = context.dataStore.data.map { it[LAST_TEMPLATE_FOLDER_ID] }
+    suspend fun setLastTemplateFolderId(folderId: Long?) {
+        context.dataStore.edit { prefs ->
+            if (folderId == null) prefs.remove(LAST_TEMPLATE_FOLDER_ID)
+            else prefs[LAST_TEMPLATE_FOLDER_ID] = folderId
+        }
+    }
+
+    // Repos proposé quand on ajoute un exercice (secondes)
+    val defaultRestSeconds: Flow<Int> = context.dataStore.data.map { it[DEFAULT_REST_SECONDS] ?: 180 }
+    suspend fun setDefaultRestSeconds(value: Int) {
+        context.dataStore.edit { it[DEFAULT_REST_SECONDS] = value.coerceIn(15, 600) }
     }
 
     // Mappings personnalisés exercice -> groupe musculaire

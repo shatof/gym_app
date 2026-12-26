@@ -2,6 +2,8 @@ package com.gymtracker.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -24,7 +26,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.gymtracker.app.ui.theme.*
-import com.gymtracker.app.util.matchesSearch
+import com.gymtracker.app.data.SettingsManager
+import com.gymtracker.app.util.ExerciseNameCheck
+import com.gymtracker.app.util.ExerciseNames
+import com.gymtracker.app.util.ExerciseSuggestion
 
 /**
  * Dialog pour ajouter un nouvel exercice
@@ -35,35 +40,46 @@ fun AddExerciseDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, restTimeSeconds: Int) -> Unit,
     existingExerciseNames: List<String>,
-    commonExercises: List<String> = com.gymtracker.app.data.SettingsManager.DEFAULT_EXERCISES
+    commonExercises: List<String> = com.gymtracker.app.data.SettingsManager.DEFAULT_EXERCISES,
+    defaultRestSeconds: Int = 180
 ) {
     var exerciseName by remember { mutableStateOf("") }
-    var restTimeSeconds by remember { mutableStateOf("180") }
+    var restTimeSeconds by remember { mutableStateOf(defaultRestSeconds.toString()) }
     var showSuggestions by remember { mutableStateOf(false) }
+    // Nom connu proposé quand le nom saisi ressemble à une faute de frappe
+    var typoSuggestion by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    
-    // Suggestions triées par priorité : exercices par défaut > existants > tous
-    val filteredSuggestions = remember(exerciseName, existingExerciseNames, commonExercises) {
-        if (exerciseName.length >= 2) {
-            val allExercises = com.gymtracker.app.data.SettingsManager.ALL_EXERCISES
 
-            // D'abord les exercices par défaut qui matchent
-            val fromDefault = commonExercises.filter {
-                matchesSearch(it, exerciseName) && it != exerciseName
-            }
-            // Ensuite les exercices existants
-            val fromExisting = existingExerciseNames.filter {
-                matchesSearch(it, exerciseName) && it != exerciseName && !fromDefault.contains(it)
-            }
-            // Enfin tous les autres
-            val fromAll = allExercises.filter {
-                matchesSearch(it, exerciseName) && it != exerciseName && !fromDefault.contains(it) && !fromExisting.contains(it)
-            }
+    // Suggestions tolérantes aux fautes : favoris, puis historique, puis catalogue
+    val suggestions = remember(exerciseName, existingExerciseNames, commonExercises) {
+        ExerciseNames.suggest(
+            query = exerciseName,
+            favorites = commonExercises,
+            history = existingExerciseNames,
+            catalog = SettingsManager.ALL_EXERCISES,
+            exclude = listOf(exerciseName)
+        )
+    }
+    val knownNames = remember(existingExerciseNames, commonExercises) {
+        existingExerciseNames + commonExercises + SettingsManager.ALL_EXERCISES
+    }
 
-            (fromDefault + fromExisting + fromAll).take(3)
-        } else {
-            emptyList()
+    val restSeconds = { restTimeSeconds.toIntOrNull() ?: defaultRestSeconds }
+    // Avant de créer l'exercice : reprendre l'orthographe connue, ou demander
+    // confirmation si le nom ressemble à une faute de frappe (« Trictions »)
+    val submit: () -> Unit = {
+        val typed = exerciseName.trim()
+        if (typed.isNotEmpty()) {
+            when (val check = ExerciseNames.check(typed, knownNames)) {
+                is ExerciseNameCheck.Known -> onConfirm(check.canonical, restSeconds())
+                is ExerciseNameCheck.LikelyTypo -> {
+                    typoSuggestion = check.suggestion
+                    showSuggestions = false
+                    keyboardController?.hide()
+                }
+                ExerciseNameCheck.New -> onConfirm(typed, restSeconds())
+            }
         }
     }
     
@@ -92,9 +108,10 @@ fun AddExerciseDialog(
                 
                 OutlinedTextField(
                     value = exerciseName,
-                    onValueChange = { 
+                    onValueChange = {
                         exerciseName = it
                         showSuggestions = it.length >= 2
+                        typoSuggestion = null
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -109,41 +126,28 @@ fun AddExerciseDialog(
                     )
                 )
                 
-                // Suggestions d'exercices (max 3)
-                if (showSuggestions && filteredSuggestions.isNotEmpty()) {
+                // Suggestions d'exercices
+                if (showSuggestions && suggestions.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(SurfaceVariant)
-                    ) {
-                        filteredSuggestions.forEach { suggestion ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        exerciseName = suggestion
-                                        showSuggestions = false
-                                    }
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Default.History,
-                                    contentDescription = null,
-                                    tint = OnSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(
-                                    text = suggestion,
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                            }
+                    ExerciseSuggestionList(
+                        suggestions = suggestions,
+                        onPick = {
+                            exerciseName = it
+                            showSuggestions = false
+                            typoSuggestion = null
                         }
-                    }
+                    )
+                }
+
+                // Faute de frappe probable : on demande avant de créer un doublon
+                typoSuggestion?.let { suggestion ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    TypoCorrectionPrompt(
+                        typed = exerciseName.trim(),
+                        suggestion = suggestion,
+                        onUseSuggestion = { onConfirm(suggestion, restSeconds()) },
+                        onKeepTyped = { onConfirm(exerciseName.trim(), restSeconds()) }
+                    )
                 }
                 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -164,10 +168,8 @@ fun AddExerciseDialog(
                     ),
                     keyboardActions = KeyboardActions(
                         onDone = {
-                            if (exerciseName.isNotBlank()) {
-                                keyboardController?.hide()
-                                onConfirm(exerciseName.trim(), restTimeSeconds.toIntOrNull() ?: 180)
-                            }
+                            keyboardController?.hide()
+                            submit()
                         }
                     ),
                     leadingIcon = {
@@ -220,17 +222,134 @@ fun AddExerciseDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                     
                     Button(
-                        onClick = {
-                            if (exerciseName.isNotBlank()) {
-                                onConfirm(exerciseName.trim(), restTimeSeconds.toIntOrNull() ?: 180)
-                            }
-                        },
-                        enabled = exerciseName.isNotBlank(),
+                        onClick = submit,
+                        // Pendant la question « Tu voulais dire… », on répond d'abord à celle-ci
+                        enabled = exerciseName.isNotBlank() && typoSuggestion == null,
                         colors = ButtonDefaults.buttonColors(containerColor = Primary)
                     ) {
                         Text("Ajouter")
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Suggestions de noms d'exercices, avec leur groupe musculaire.
+ * Si toutes sont des corrections de fautes, la liste le dit.
+ */
+@Composable
+fun ExerciseSuggestionList(
+    suggestions: List<ExerciseSuggestion>,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(SurfaceVariant)
+    ) {
+        if (suggestions.all { it.isTypoFix }) {
+            Text(
+                "Vouliez-vous dire…",
+                style = MaterialTheme.typography.labelMedium,
+                color = OnSurfaceVariant,
+                modifier = Modifier.padding(start = 12.dp, top = 10.dp, end = 12.dp)
+            )
+        }
+        Column(
+            modifier = Modifier
+                .heightIn(max = 264.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            suggestions.forEach { suggestion ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(suggestion.name) }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        // Historique : exercice que tu as déjà fait ; sinon catalogue
+                        if (suggestion.fromHistory) Icons.Default.History else Icons.Default.FitnessCenter,
+                        contentDescription = null,
+                        tint = OnSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        text = suggestion.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val group = SettingsManager.getMuscleGroup(suggestion.name)
+                    if (group != SettingsManager.Companion.MuscleGroup.OTHER) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = group.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Question posée quand le nom saisi ressemble à un exercice connu :
+ * « Trictions » créerait un exercice à part, avec son propre historique.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TypoCorrectionPrompt(
+    typed: String,
+    suggestion: String,
+    onUseSuggestion: () -> Unit,
+    onKeepTyped: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(InProgress.copy(alpha = 0.12f))
+            .padding(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Default.Spellcheck,
+                contentDescription = null,
+                tint = InProgress,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                "Tu voulais dire « $suggestion » ?",
+                style = MaterialTheme.typography.titleSmall,
+                color = OnSurface
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            "« $typed » créerait un nouvel exercice, avec un historique séparé.",
+            style = MaterialTheme.typography.bodySmall,
+            color = OnSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                onClick = onUseSuggestion,
+                colors = ButtonDefaults.buttonColors(containerColor = Primary, contentColor = OnPrimary)
+            ) {
+                Text("Oui, $suggestion", maxLines = 1)
+            }
+            TextButton(onClick = onKeepTyped) {
+                Text("Non, garder", color = OnSurfaceVariant)
             }
         }
     }
@@ -296,6 +415,8 @@ fun RestTimer(
      * une simple recomposition (ou un retour sur l'écran) le laisse courir.
      */
     timerKey: Long = -1L,
+    playSound: Boolean = true,
+    vibrate: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -311,7 +432,9 @@ fun RestTimer(
     // Démarrer (ou redémarrer sur une nouvelle série) le décompte.
     // Le service ignore l'appel si le même repos tourne déjà.
     LaunchedEffect(timerKey, totalSeconds) {
-        com.gymtracker.app.service.RestTimerService.startTimer(context, totalSeconds, timerKey)
+        com.gymtracker.app.service.RestTimerService.startTimer(
+            context, totalSeconds, timerKey, playSound = playSound, vibrate = vibrate
+        )
     }
 
     // Quand le timer est terminé, fermer automatiquement

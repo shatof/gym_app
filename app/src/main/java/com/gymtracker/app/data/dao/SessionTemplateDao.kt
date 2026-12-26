@@ -31,6 +31,13 @@ interface SessionTemplateDao {
     @Query("SELECT * FROM session_templates WHERE id = :templateId")
     suspend fun getTemplateWithExercises(templateId: Long): TemplateWithExercises?
 
+    @Query("UPDATE session_templates SET folderId = :folderId WHERE id = :templateId")
+    suspend fun setFolder(templateId: Long, folderId: Long?)
+
+    /** Remet à la racine toutes les séances d'un dossier (avant suppression du dossier) */
+    @Query("UPDATE session_templates SET folderId = NULL WHERE folderId = :folderId")
+    suspend fun clearFolder(folderId: Long)
+
     @Query("DELETE FROM session_templates")
     suspend fun deleteAll()
 }

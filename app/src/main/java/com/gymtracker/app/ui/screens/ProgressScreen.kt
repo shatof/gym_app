@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.sp
 import com.gymtracker.app.data.model.*
 import com.gymtracker.app.data.SettingsManager
 import com.gymtracker.app.ui.theme.*
+import com.gymtracker.app.util.rankedBySearch
 import com.gymtracker.app.ui.viewmodel.MuscleGroupStats
 import com.gymtracker.app.ui.viewmodel.ProgressViewModel
 import com.gymtracker.app.ui.viewmodel.ProfileViewModel
@@ -67,7 +68,7 @@ fun ProgressScreen(
 
     // Onglets internes : Stats et Profil
     var selectedTab by remember { mutableStateOf(0) }
-    val tabs = listOf("📊 Stats", "👤 Profil")
+    val tabs = listOf("Stats", "Profil")
 
     // Charger les mappings personnalisés au démarrage
     LaunchedEffect(Unit) {
@@ -80,8 +81,8 @@ fun ProgressScreen(
                 TopAppBar(
                     title = {
                         Text(
-                            if (selectedTab == 0) "Progression" else "Profil & Badges",
-                            style = MaterialTheme.typography.headlineMedium
+                            if (selectedTab == 0) "Progression" else "Profil & badges",
+                            style = MaterialTheme.typography.headlineSmall
                         )
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -322,9 +323,10 @@ private fun StatsContent(
 
                     // Suggestions de recherche
                     if (showSuggestions && searchQuery.length >= 2) {
-                        val filteredExercises = exerciseNames.filter {
-                            it.lowercase().contains(searchQuery.lowercase())
-                        }.take(5)
+                        // Tolérant aux fautes : « trictions » trouve « Tractions »
+                        val filteredExercises = exerciseNames
+                            .rankedBySearch(searchQuery) { it }
+                            .take(5)
 
                         if (filteredExercises.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(4.dp))
@@ -1073,7 +1075,7 @@ private fun ProfileContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "🏆 Badges",
+                            "Badges",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -1164,7 +1166,7 @@ private fun ProfileContent(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            "📏 Mensurations",
+                            "Mensurations",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -1203,7 +1205,12 @@ private fun ProfileContent(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("📐", fontSize = 48.sp)
+                                Icon(
+                                    Icons.Default.Straighten,
+                                    contentDescription = null,
+                                    tint = OnSurfaceVariant,
+                                    modifier = Modifier.size(40.dp)
+                                )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
                                     "Aucune mensuration",
@@ -1272,7 +1279,7 @@ private fun ProfileStatsOverviewCard(
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                "📊 Vue d'ensemble",
+                "Vue d'ensemble",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -1283,10 +1290,10 @@ private fun ProfileStatsOverviewCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                ProfileStatItem(value = "${userStats.totalWorkouts}", label = "Séances", icon = "💪")
-                ProfileStatItem(value = "${userStats.currentStreak}", label = "Série", icon = "🔥")
-                ProfileStatItem(value = "$unlockedBadges/$totalBadges", label = "Badges", icon = "🏆")
-                ProfileStatItem(value = "${userStats.uniqueExercises}", label = "Exercices", icon = "🎯")
+                ProfileStatItem(value = "${userStats.totalWorkouts}", label = "Séances", icon = Icons.Default.FitnessCenter)
+                ProfileStatItem(value = "${userStats.currentStreak}", label = "Série", icon = Icons.Default.LocalFireDepartment)
+                ProfileStatItem(value = "$unlockedBadges/$totalBadges", label = "Badges", icon = Icons.Default.EmojiEvents)
+                ProfileStatItem(value = "${userStats.uniqueExercises}", label = "Exercices", icon = Icons.Default.TrackChanges)
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1317,9 +1324,15 @@ private fun ProfileStatsOverviewCard(
 }
 
 @Composable
-private fun ProfileStatItem(value: String, label: String, icon: String, modifier: Modifier = Modifier) {
+private fun ProfileStatItem(
+    value: String,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier = Modifier
+) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(icon, fontSize = 24.sp)
+        Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text(label, style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
     }
@@ -1405,14 +1418,14 @@ private fun ProfileLatestMeasurementDisplay(measurement: Measurement, onEdit: ()
         Spacer(modifier = Modifier.height(8.dp))
 
         val measurementItems = listOfNotNull(
-            measurement.weight?.let { ProfileMeasurementDisplayItem("Poids", "%.1f kg".format(it), "⚖️") },
-            measurement.bodyFat?.let { ProfileMeasurementDisplayItem("Masse grasse", "%.1f %%".format(it), "📊") },
-            measurement.chest?.let { ProfileMeasurementDisplayItem("Poitrine", "%.1f cm".format(it), "🫁") },
-            measurement.waist?.let { ProfileMeasurementDisplayItem("Taille", "%.1f cm".format(it), "📏") },
-            measurement.hips?.let { ProfileMeasurementDisplayItem("Hanches", "%.1f cm".format(it), "🍑") },
-            measurement.shoulders?.let { ProfileMeasurementDisplayItem("Épaules", "%.1f cm".format(it), "🎯") },
-            measurement.armLeft?.let { ProfileMeasurementDisplayItem("Bras G", "%.1f cm".format(it), "💪") },
-            measurement.armRight?.let { ProfileMeasurementDisplayItem("Bras D", "%.1f cm".format(it), "💪") }
+            measurement.weight?.let { ProfileMeasurementDisplayItem("Poids", "%.1f kg".format(it)) },
+            measurement.bodyFat?.let { ProfileMeasurementDisplayItem("Masse grasse", "%.1f %%".format(it)) },
+            measurement.chest?.let { ProfileMeasurementDisplayItem("Poitrine", "%.1f cm".format(it)) },
+            measurement.waist?.let { ProfileMeasurementDisplayItem("Taille", "%.1f cm".format(it)) },
+            measurement.hips?.let { ProfileMeasurementDisplayItem("Hanches", "%.1f cm".format(it)) },
+            measurement.shoulders?.let { ProfileMeasurementDisplayItem("Épaules", "%.1f cm".format(it)) },
+            measurement.armLeft?.let { ProfileMeasurementDisplayItem("Bras G", "%.1f cm".format(it)) },
+            measurement.armRight?.let { ProfileMeasurementDisplayItem("Bras D", "%.1f cm".format(it)) }
         )
 
         if (measurementItems.isNotEmpty()) {
@@ -1428,18 +1441,26 @@ private fun ProfileLatestMeasurementDisplay(measurement: Measurement, onEdit: ()
         }
 
         if (measurement.notes.isNotBlank()) {
-            Text("📝 ${measurement.notes}", style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+            Row(verticalAlignment = Alignment.Top) {
+                Icon(
+                    Icons.Default.StickyNote2,
+                    contentDescription = null,
+                    tint = OnSurfaceVariant,
+                    modifier = Modifier.size(14.dp).padding(top = 1.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(measurement.notes, style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant)
+            }
         }
     }
 }
 
-private data class ProfileMeasurementDisplayItem(val label: String, val value: String, val icon: String)
+private data class ProfileMeasurementDisplayItem(val label: String, val value: String)
 
 @Composable
 private fun ProfileMeasurementChip(item: ProfileMeasurementDisplayItem, modifier: Modifier = Modifier) {
     Surface(modifier = modifier, color = SurfaceVariant, shape = RoundedCornerShape(8.dp)) {
-        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(item.icon, fontSize = 16.sp)
+        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(item.value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
             Text(item.label, style = MaterialTheme.typography.labelSmall, color = OnSurfaceVariant)
         }
@@ -1464,9 +1485,9 @@ private fun ProfileMeasurementHistoryItem(measurement: Measurement, onEdit: () -
             Column(modifier = Modifier.weight(1f)) {
                 Text(dateFormat.format(Date(measurement.date)), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    measurement.weight?.let { Text("⚖️ %.1f kg".format(it), style = MaterialTheme.typography.bodySmall) }
-                    measurement.chest?.let { Text("🫁 %.1f cm".format(it), style = MaterialTheme.typography.bodySmall) }
-                    measurement.waist?.let { Text("📏 %.1f cm".format(it), style = MaterialTheme.typography.bodySmall) }
+                    measurement.weight?.let { Text("Poids %.1f kg".format(it), style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant) }
+                    measurement.chest?.let { Text("Poitrine %.1f cm".format(it), style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant) }
+                    measurement.waist?.let { Text("Taille %.1f cm".format(it), style = MaterialTheme.typography.bodySmall, color = OnSurfaceVariant) }
                 }
             }
             Row {
@@ -1591,7 +1612,13 @@ private fun ProfileMeasurementTextField(value: String, onValueChange: (String) -
 
 // ── Défis personnels ──────────────────────────────────────────────────────
 
-private data class Challenge(val icon: String, val title: String, val description: String, val progress: Float, val completed: Boolean)
+private data class Challenge(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val title: String,
+    val description: String,
+    val progress: Float,
+    val completed: Boolean
+)
 
 private fun buildChallenges(stats: UserStats): List<Challenge> {
     val challenges = mutableListOf<Challenge>()
@@ -1601,7 +1628,7 @@ private fun buildChallenges(stats: UserStats): List<Challenge> {
     val prevWorkoutMilestone = listOf(0, 5, 10, 25, 50, 100).lastOrNull { it <= stats.totalWorkouts } ?: 0
     challenges.add(
         Challenge(
-            icon = "💪",
+            icon = Icons.Default.FitnessCenter,
             title = "Atteindre $nextWorkoutMilestone séances",
             description = "${stats.totalWorkouts}/$nextWorkoutMilestone séances terminées",
             progress = (stats.totalWorkouts - prevWorkoutMilestone).toFloat() / (nextWorkoutMilestone - prevWorkoutMilestone),
@@ -1613,7 +1640,7 @@ private fun buildChallenges(stats: UserStats): List<Challenge> {
     val nextStreakMilestone = listOf(3, 5, 10, 20, 50).firstOrNull { it > stats.currentStreak } ?: (stats.currentStreak + 10)
     challenges.add(
         Challenge(
-            icon = "🔥",
+            icon = Icons.Default.LocalFireDepartment,
             title = "Série de $nextStreakMilestone séances",
             description = "${stats.currentStreak}/$nextStreakMilestone séances consécutives",
             progress = stats.currentStreak.toFloat() / nextStreakMilestone,
@@ -1625,7 +1652,7 @@ private fun buildChallenges(stats: UserStats): List<Challenge> {
     val nextExerciseMilestone = listOf(5, 10, 15, 20, 30).firstOrNull { it > stats.uniqueExercises } ?: (stats.uniqueExercises + 10)
     challenges.add(
         Challenge(
-            icon = "🎯",
+            icon = Icons.Default.TrackChanges,
             title = "$nextExerciseMilestone exercices différents",
             description = "${stats.uniqueExercises}/$nextExerciseMilestone exercices pratiqués",
             progress = stats.uniqueExercises.toFloat() / nextExerciseMilestone,
@@ -1647,7 +1674,7 @@ private fun PersonalChallengesCard(userStats: UserStats) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                "🎮 Défis en cours",
+                "Défis en cours",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -1658,7 +1685,7 @@ private fun PersonalChallengesCard(userStats: UserStats) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(challenge.icon, fontSize = 20.sp)
+                    Icon(challenge.icon, contentDescription = null, tint = Primary, modifier = Modifier.size(22.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1762,7 +1789,12 @@ private fun AthleteLevelCard(userStats: UserStats) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🔥", fontSize = 20.sp)
+                Icon(
+                    Icons.Default.LocalFireDepartment,
+                    contentDescription = null,
+                    tint = InProgress,
+                    modifier = Modifier.size(22.dp)
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         "Série actuelle : ${userStats.currentStreak} séances",
@@ -1802,7 +1834,7 @@ private fun MonthlyRecapCard(stats: MonthlyStats) {
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(
-                "📅 Récap — ${stats.monthName.replaceFirstChar { it.uppercase() }}",
+                "Récap — ${stats.monthName.replaceFirstChar { it.uppercase() }}",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -1811,10 +1843,10 @@ private fun MonthlyRecapCard(stats: MonthlyStats) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                ProfileStatItem(value = "${stats.sessionsCount}", label = "Séances", icon = "💪")
-                ProfileStatItem(value = "${stats.totalMinutes}", label = "Minutes", icon = "⏱️")
-                ProfileStatItem(value = "${(stats.totalVolumeKg / 1000).toInt()}t", label = "Volume", icon = "📦")
-                ProfileStatItem(value = "${stats.uniqueExercises}", label = "Exercices", icon = "🎯")
+                ProfileStatItem(value = "${stats.sessionsCount}", label = "Séances", icon = Icons.Default.FitnessCenter)
+                ProfileStatItem(value = "${stats.totalMinutes}", label = "Minutes", icon = Icons.Default.Timer)
+                ProfileStatItem(value = "${(stats.totalVolumeKg / 1000).toInt()}t", label = "Volume", icon = Icons.Default.Scale)
+                ProfileStatItem(value = "${stats.uniqueExercises}", label = "Exercices", icon = Icons.Default.TrackChanges)
             }
         }
     }

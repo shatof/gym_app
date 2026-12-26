@@ -154,13 +154,18 @@ object ProgressionEngine {
      *
      * @param history séances passées du même exercice, **de la plus récente à la plus ancienne**
      * @param incrementKg pas de charge configuré par l'utilisateur
+     * @param useRir false si le suivi du RIR est désactivé : le RIR éventuellement
+     *   présent en base est alors ignoré et n'apparaît dans aucun texte
      */
     fun advise(
         history: List<ExerciseSessionPerformance>,
         incrementKg: Float,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        useRir: Boolean = true
     ): LoadSuggestion? {
         val last = history.firstOrNull() ?: return null
+        // RIR retenu pour la décision (null = on raisonne sans)
+        val lastRir: Float? = if (useRir) last.avgRir else null
         if (last.topWeight <= 0f && last.totalEffectiveReps <= 0f) return null
 
         val step = if (incrementKg > 0f) incrementKg else 1.25f
@@ -176,7 +181,7 @@ object ProgressionEngine {
             append(reference)
             append(if (daysSinceLast <= 0) " (aujourd'hui)" else " (il y a $daysSinceLast j)")
             append(" : ").append(last.summary())
-            last.avgRir?.let { append(" · RIR ").append(formatRir(it)) }
+            lastRir?.let { append(" · RIR ").append(formatRir(it)) }
         }
 
         val stagnation = stagnationCount(history)
@@ -198,14 +203,14 @@ object ProgressionEngine {
             lastSessionSummary = lastLabel,
             daysSinceLast = daysSinceLast,
             stagnationSessions = stagnation,
-            usedRir = last.avgRir != null,
+            usedRir = lastRir != null,
             sameSessionType = last.sameContext
         )
 
         // 0. Exercice au poids du corps (aucune charge) : on progresse en répétitions
         if (base <= 0f) {
             val reps = last.referenceReps
-            val rir = last.avgRir
+            val rir = lastRir
             val canAddRep = last.allCompleted && (rir == null || rir >= 1f)
             return suggest(
                 if (canAddRep) ProgressionTrend.PROGRESS else ProgressionTrend.HOLD,
@@ -249,7 +254,7 @@ object ProgressionEngine {
 
         // 4. Stagnation installée
         if (stagnation >= STAGNATION_MIN_SESSIONS && daysSinceProgress >= STAGNATION_MIN_DAYS) {
-            val rirAtPlateau = last.avgRir
+            val rirAtPlateau = lastRir
             return if (rirAtPlateau != null && rirAtPlateau >= 2f) {
                 suggest(
                     ProgressionTrend.PROGRESS,
@@ -269,7 +274,7 @@ object ProgressionEngine {
         }
 
         // 5. Décision sur le RIR de la dernière séance
-        val avgRir = last.avgRir
+        val avgRir = lastRir
         if (avgRir != null) {
             return when {
                 avgRir >= 3f -> suggest(
@@ -319,7 +324,8 @@ object ProgressionEngine {
                 ProgressionTrend.PROGRESS,
                 base + step,
                 "+${formatKg(step)} kg",
-                "Toutes les séries validées. Renseigne le RIR pour affiner la suggestion."
+                if (useRir) "Toutes les séries validées. Renseigne le RIR pour affiner la suggestion."
+                else "Toutes les séries validées : un palier."
             )
         } else {
             suggest(

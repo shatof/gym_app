@@ -22,6 +22,7 @@ import com.gymtracker.app.data.model.Workout
 import com.gymtracker.app.data.model.WorkoutWithExercises
 import com.gymtracker.app.ui.theme.*
 import com.gymtracker.app.ui.viewmodel.WorkoutViewModel
+import com.gymtracker.app.util.fuzzyMatches
 import com.gymtracker.app.util.matchesSearch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -37,6 +38,8 @@ fun HistoryScreen(
     modifier: Modifier = Modifier
 ) {
     val workouts by viewModel.allWorkouts.collectAsState(initial = emptyList())
+    val trackRir by viewModel.trackRir.collectAsState()
+    val trackMiorep by viewModel.trackMiorep.collectAsState()
     var workoutToDelete by remember { mutableStateOf<Workout?>(null) }
     var workoutToEdit by remember { mutableStateOf<WorkoutWithExercises?>(null) }
     var viewMode by remember { mutableStateOf(HistoryViewMode.LIST) }
@@ -56,9 +59,10 @@ fun HistoryScreen(
                      else workouts.filter { it.workout.name == selectedFilter }
         if (searchQuery.isNotBlank()) {
             result = result.filter { wwe ->
-                matchesSearch(wwe.workout.name, searchQuery) ||
+                // Noms : tolérant aux fautes ; notes (texte libre) : recherche exacte
+                fuzzyMatches(wwe.workout.name, searchQuery) ||
                 matchesSearch(wwe.workout.notes, searchQuery) ||
-                wwe.exercises.any { matchesSearch(it.exercise.name, searchQuery) }
+                wwe.exercises.any { fuzzyMatches(it.exercise.name, searchQuery) }
             }
         }
         result
@@ -85,7 +89,7 @@ fun HistoryScreen(
                     } else {
                         Text(
                             "Historique",
-                            style = MaterialTheme.typography.headlineMedium
+                            style = MaterialTheme.typography.headlineSmall
                         )
                     }
                 },
@@ -335,6 +339,8 @@ fun HistoryScreen(
     workoutToEdit?.let { workoutWithExercises ->
         EditWorkoutDialog(
             workoutWithExercises = workoutWithExercises,
+            showRir = trackRir,
+            showMiorep = trackMiorep,
             onDismiss = { workoutToEdit = null },
             onSave = { updatedWorkout, updatedSets ->
                 viewModel.updateWorkoutHistory(updatedWorkout, updatedSets)
@@ -774,6 +780,8 @@ fun StatChip(
 @Composable
 fun EditWorkoutDialog(
     workoutWithExercises: WorkoutWithExercises,
+    showRir: Boolean = true,
+    showMiorep: Boolean = true,
     onDismiss: () -> Unit,
     onSave: (Workout, List<com.gymtracker.app.data.model.ExerciseSet>) -> Unit
 ) {
@@ -841,6 +849,8 @@ fun EditWorkoutDialog(
                             val currentSet = editedSets[set.id] ?: set
                             EditableSetRow(
                                 set = currentSet,
+                                showRir = showRir,
+                                showMiorep = showMiorep,
                                 onSetUpdated = { updatedSet ->
                                     editedSets[set.id] = updatedSet
                                 }
@@ -874,11 +884,14 @@ fun EditWorkoutDialog(
 @Composable
 fun EditableSetRow(
     set: com.gymtracker.app.data.model.ExerciseSet,
-    onSetUpdated: (com.gymtracker.app.data.model.ExerciseSet) -> Unit
+    onSetUpdated: (com.gymtracker.app.data.model.ExerciseSet) -> Unit,
+    showRir: Boolean = true,
+    showMiorep: Boolean = true
 ) {
     var weightText by remember(set.id) { mutableStateOf(if (set.weight == 0f) "" else set.weight.toString()) }
     var repsText by remember(set.id) { mutableStateOf(if (set.reps == 0) "" else set.reps.toString()) }
-    var miorepText by remember(set.id) { mutableStateOf(if (set.miorep == 0) "" else set.miorep.toString()) }
+    // miorep peut être null : sans ce garde-fou le champ affichait « null »
+    var miorepText by remember(set.id) { mutableStateOf(set.miorep?.takeIf { it > 0 }?.toString() ?: "") }
     var rirText by remember(set.id) { mutableStateOf(set.rir?.toString() ?: "") }
 
     Row(
@@ -900,7 +913,7 @@ fun EditableSetRow(
         ) {
             Text(
                 text = "${set.setNumber}",
-                color = Color.White,
+                color = OnPrimary,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelMedium
             )
@@ -933,28 +946,31 @@ fun EditableSetRow(
         )
 
         // Miorep
-        OutlinedTextField(
-            value = miorepText,
-            onValueChange = {
-                miorepText = it
-                val newMiorep = it.toIntOrNull() ?: 0
-                onSetUpdated(set.copy(miorep = newMiorep))
-            },
-            label = { Text("Mio") },
-            modifier = Modifier.weight(0.7f),
-            singleLine = true
-        )
+        if (showMiorep) {
+            OutlinedTextField(
+                value = miorepText,
+                onValueChange = {
+                    miorepText = it.filter { c -> c.isDigit() }.take(2)
+                    onSetUpdated(set.copy(miorep = miorepText.toIntOrNull()))
+                },
+                label = { Text("Mio") },
+                modifier = Modifier.weight(0.7f),
+                singleLine = true
+            )
+        }
 
         // RIR
-        OutlinedTextField(
-            value = rirText,
-            onValueChange = {
-                rirText = it.filter { c -> c.isDigit() }.take(2)
-                onSetUpdated(set.copy(rir = rirText.toIntOrNull()))
-            },
-            label = { Text("RIR") },
-            modifier = Modifier.weight(0.7f),
-            singleLine = true
-        )
+        if (showRir) {
+            OutlinedTextField(
+                value = rirText,
+                onValueChange = {
+                    rirText = it.filter { c -> c.isDigit() }.take(2)
+                    onSetUpdated(set.copy(rir = rirText.toIntOrNull()))
+                },
+                label = { Text("RIR") },
+                modifier = Modifier.weight(0.7f),
+                singleLine = true
+            )
+        }
     }
 }

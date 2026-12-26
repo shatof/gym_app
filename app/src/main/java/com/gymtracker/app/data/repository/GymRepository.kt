@@ -5,6 +5,7 @@ import com.gymtracker.app.data.dao.ExerciseSetDao
 import com.gymtracker.app.data.dao.MeasurementDao
 import com.gymtracker.app.data.dao.SessionTemplateDao
 import com.gymtracker.app.data.dao.TemplateExerciseDao
+import com.gymtracker.app.data.dao.TemplateFolderDao
 import com.gymtracker.app.data.dao.WorkoutDao
 import com.gymtracker.app.data.model.*
 import com.gymtracker.app.data.SettingsManager
@@ -20,7 +21,8 @@ class GymRepository(
     private val exerciseSetDao: ExerciseSetDao,
     private val sessionTemplateDao: SessionTemplateDao,
     private val templateExerciseDao: TemplateExerciseDao,
-    private val measurementDao: MeasurementDao
+    private val measurementDao: MeasurementDao,
+    private val templateFolderDao: TemplateFolderDao
 ) {
     // Workouts
     val allWorkouts: Flow<List<Workout>> = workoutDao.getAllWorkouts()
@@ -166,8 +168,9 @@ class GymRepository(
 
     suspend fun exportTemplatesData(): TemplateExportData {
         val templates = allTemplatesWithExercises.first()
+        val folderNames = allTemplateFolders.first().associate { it.id to it.name }
         return TemplateExportData(
-            templates = templates.map { it.toExport() }
+            templates = templates.map { it.toExport(folderNames[it.template.folderId]) }
         )
     }
 
@@ -176,9 +179,28 @@ class GymRepository(
     val allTemplates: Flow<List<SessionTemplate>> = sessionTemplateDao.getAllTemplates()
     val allTemplatesWithExercises: Flow<List<TemplateWithExercises>> = sessionTemplateDao.getAllTemplatesWithExercises()
 
-    suspend fun createTemplate(name: String, description: String = ""): Long {
-        val template = SessionTemplate(name = name, description = description)
+    suspend fun createTemplate(name: String, description: String = "", folderId: Long? = null): Long {
+        val template = SessionTemplate(name = name, description = description, folderId = folderId)
         return sessionTemplateDao.insert(template)
+    }
+
+    suspend fun moveTemplateToFolder(templateId: Long, folderId: Long?) =
+        sessionTemplateDao.setFolder(templateId, folderId)
+
+    // === Dossiers de séances ===
+
+    val allTemplateFolders: Flow<List<TemplateFolder>> = templateFolderDao.getAllFolders()
+
+    suspend fun createTemplateFolder(name: String): Long =
+        templateFolderDao.insert(TemplateFolder(name = name))
+
+    suspend fun renameTemplateFolder(folder: TemplateFolder, newName: String) =
+        templateFolderDao.update(folder.copy(name = newName))
+
+    /** Supprime le dossier ; ses séances sont conservées et remises à la racine. */
+    suspend fun deleteTemplateFolder(folder: TemplateFolder) {
+        sessionTemplateDao.clearFolder(folder.id)
+        templateFolderDao.delete(folder)
     }
 
     suspend fun updateTemplate(template: SessionTemplate) = sessionTemplateDao.update(template)
@@ -243,7 +265,8 @@ class GymRepository(
 
             if (lastSets.isNotEmpty()) {
                 // Reprendre les séries de la dernière séance du même type.
-                // Le RIR n'est jamais pré-rempli : il doit être ressaisi à chaque séance.
+                // Le RIR est repris comme le poids et les reps : il reste modifiable
+                // série par série pendant la séance.
                 lastSets.forEachIndexed { index, lastSet ->
                     exerciseSetDao.insert(
                         ExerciseSet(
@@ -251,7 +274,8 @@ class GymRepository(
                             setNumber = index + 1,
                             weight = lastSet.weight,
                             reps = lastSet.reps,
-                            miorep = lastSet.miorep
+                            miorep = lastSet.miorep,
+                            rir = lastSet.rir
                         )
                     )
                 }
@@ -334,6 +358,7 @@ class GymRepository(
         workoutDao.deleteAll()
         // Supprimer tous les templates (les exercices de template seront supprimés en cascade)
         sessionTemplateDao.deleteAll()
+        templateFolderDao.deleteAll()
     }
 
     // === Importer des données ===
@@ -423,10 +448,16 @@ class GymRepository(
         var exercisesImported = 0
 
         for (templateExport in exportData.templates) {
+            // Recréer le dossier par son nom (les anciens exports n'en ont pas)
+            val folderId = templateExport.folder?.takeIf { it.isNotBlank() }?.let { folderName ->
+                templateFolderDao.getFolderByName(folderName)?.id
+                    ?: templateFolderDao.insert(TemplateFolder(name = folderName))
+            }
             val templateId = sessionTemplateDao.insert(
                 SessionTemplate(
                     name = templateExport.name,
                     description = templateExport.description,
+                    folderId = folderId,
                     createdAt = templateExport.createdAt
                 )
             )
@@ -659,10 +690,11 @@ class GymRepository(
     suspend fun getLoadSuggestion(
         exerciseName: String,
         incrementKg: Float = 1.25f,
-        context: SessionContext = SessionContext()
+        context: SessionContext = SessionContext(),
+        useRir: Boolean = true
     ): LoadSuggestion? {
         val history = getExerciseSessionHistory(exerciseName, context)
-        return ProgressionEngine.advise(history, incrementKg)
+        return ProgressionEngine.advise(history, incrementKg, useRir = useRir)
     }
 
     /** Contexte de séance (type) à partir d'un identifiant de séance. */

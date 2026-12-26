@@ -1,8 +1,24 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("com.google.devtools.ksp")
 }
+
+// Clé de signature stable : sans elle, chaque machine signe avec sa propre clé
+// debug et l'app ne peut plus se mettre à jour par-dessus la précédente
+// (Android refuse avec « Application non installée »).
+// Le fichier keystore.properties n'est pas versionné : s'il manque, on retombe
+// sur la clé debug par défaut et le build fonctionne quand même.
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        FileInputStream(keystorePropertiesFile).use { load(it) }
+    }
+}
+val hasSigningKey = keystorePropertiesFile.exists()
 
 android {
     namespace = "com.gymtracker.app"
@@ -21,13 +37,33 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasSigningKey) {
+            create("stable") {
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            // Même clé que la release : un APK de debug peut mettre à jour
+            // une installation existante sans réinstallation
+            if (hasSigningKey) signingConfig = signingConfigs.getByName("stable")
+        }
         release {
-            isMinifyEnabled = false
+            // R8 : code optimisé et allégé (le build debug n'est pas optimisé
+            // et tourne nettement plus lentement, surtout avec Compose)
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (hasSigningKey) signingConfig = signingConfigs.getByName("stable")
         }
     }
     compileOptions {
@@ -55,6 +91,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
     implementation("androidx.activity:activity-compose:1.8.1")
+    // Installe les profils de performance de Compose/AndroidX dès l'installation :
+    // le code critique est précompilé au lieu d'être interprété au démarrage
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     
     // Compose
     implementation(platform("androidx.compose:compose-bom:2023.10.01"))

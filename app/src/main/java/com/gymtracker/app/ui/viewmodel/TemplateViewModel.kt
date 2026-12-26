@@ -3,7 +3,9 @@ package com.gymtracker.app.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.gymtracker.app.data.SettingsManager
 import com.gymtracker.app.data.model.SessionTemplate
+import com.gymtracker.app.data.model.TemplateFolder
 import com.gymtracker.app.data.model.TemplateExercise
 import com.gymtracker.app.data.model.TemplateWithExercises
 import com.gymtracker.app.data.repository.GymRepository
@@ -12,10 +14,22 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class TemplateViewModel(private val repository: GymRepository) : ViewModel() {
+class TemplateViewModel(
+    private val repository: GymRepository,
+    private val settingsManager: SettingsManager
+) : ViewModel() {
 
     // Liste de tous les templates avec leurs exercices
     val allTemplatesWithExercises: Flow<List<TemplateWithExercises>> = repository.allTemplatesWithExercises
+
+    // Dossiers de séances
+    val folders: StateFlow<List<TemplateFolder>> = repository.allTemplateFolders
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // Dossier ouvert : le dernier ouvert est mémorisé (et ignoré s'il a été supprimé)
+    val openFolderId: StateFlow<Long?> = settingsManager.lastTemplateFolderId
+        .combine(folders) { id, list -> id?.takeIf { list.any { f -> f.id == it } } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // Template actuellement en édition
     private val _editingTemplateId = MutableStateFlow<Long?>(null)
@@ -39,7 +53,8 @@ class TemplateViewModel(private val repository: GymRepository) : ViewModel() {
 
     fun createTemplate(name: String, description: String = "") {
         viewModelScope.launch {
-            val templateId = repository.createTemplate(name, description)
+            // La séance est créée dans le dossier ouvert
+            val templateId = repository.createTemplate(name, description, openFolderId.value)
             _editingTemplateId.value = templateId
             _uiMessage.emit("Template \"$name\" créé")
         }
@@ -60,6 +75,36 @@ class TemplateViewModel(private val repository: GymRepository) : ViewModel() {
             }
             _uiMessage.emit("Séance \"${template.name}\" supprimée")
         }
+    }
+
+    // === Gestion des dossiers ===
+
+    fun openFolder(folderId: Long?) {
+        viewModelScope.launch { settingsManager.setLastTemplateFolderId(folderId) }
+    }
+
+    fun createFolder(name: String) {
+        viewModelScope.launch {
+            val folderId = repository.createTemplateFolder(name)
+            settingsManager.setLastTemplateFolderId(folderId)
+            _uiMessage.emit("Dossier \"$name\" créé")
+        }
+    }
+
+    fun renameFolder(folder: TemplateFolder, newName: String) {
+        viewModelScope.launch { repository.renameTemplateFolder(folder, newName) }
+    }
+
+    fun deleteFolder(folder: TemplateFolder) {
+        viewModelScope.launch {
+            repository.deleteTemplateFolder(folder)
+            if (openFolderId.value == folder.id) settingsManager.setLastTemplateFolderId(null)
+            _uiMessage.emit("Dossier \"${folder.name}\" supprimé")
+        }
+    }
+
+    fun moveTemplateToFolder(template: SessionTemplate, folderId: Long?) {
+        viewModelScope.launch { repository.moveTemplateToFolder(template.id, folderId) }
     }
 
     fun selectTemplateForEditing(templateId: Long?) {
@@ -100,11 +145,11 @@ class TemplateViewModel(private val repository: GymRepository) : ViewModel() {
 
     // Factory
     companion object {
-        fun provideFactory(repository: GymRepository): ViewModelProvider.Factory {
+        fun provideFactory(repository: GymRepository, settingsManager: SettingsManager): ViewModelProvider.Factory {
             return object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                    return TemplateViewModel(repository) as T
+                    return TemplateViewModel(repository, settingsManager) as T
                 }
             }
         }

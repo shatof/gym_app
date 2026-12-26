@@ -1,17 +1,24 @@
 package com.gymtracker.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import com.gymtracker.app.data.SettingsManager
 import com.gymtracker.app.ui.navigation.GymTrackerNavigation
 import com.gymtracker.app.ui.theme.Background
 import com.gymtracker.app.ui.theme.GymTrackerTheme
@@ -21,9 +28,16 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    // Android 13+ : sans cette autorisation, toutes les notifications sont
+    // bloquées (chrono de repos dans la barre d'état, « Repos terminé »)
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestNotificationPermissionIfNeeded()
 
         val app = application as GymTrackerApp
 
@@ -40,7 +54,12 @@ class MainActivity : ComponentActivity() {
         createDynamicShortcuts(app)
 
         setContent {
-            GymTrackerTheme {
+            // Le thème Material doit suivre le réglage clair/sombre de l'app :
+            // sans ça il restait sombre en permanence et seuls certains fonds
+            // basculaient en thème clair.
+            val settingsManager = remember { SettingsManager(this) }
+            val isDarkTheme by settingsManager.isDarkTheme.collectAsState(initial = true)
+            GymTrackerTheme(darkTheme = isDarkTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Background
@@ -61,6 +80,12 @@ class MainActivity : ComponentActivity() {
         if (shortcutAction != null) {
             app.pendingShortcutAction.value = Pair(shortcutAction, templateId)
         }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun createDynamicShortcuts(app: GymTrackerApp) {

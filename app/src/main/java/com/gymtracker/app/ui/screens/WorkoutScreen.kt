@@ -16,18 +16,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import com.gymtracker.app.data.SettingsManager
 import com.gymtracker.app.data.model.PrEvent
 import com.gymtracker.app.data.model.PrType
+import com.gymtracker.app.data.model.TemplateFolder
 import com.gymtracker.app.data.model.TemplateWithExercises
 import com.gymtracker.app.data.model.WeeklyStats
 import com.gymtracker.app.ui.components.*
@@ -48,9 +47,12 @@ fun WorkoutScreen(
     val exercises by viewModel.activeWorkoutExercises.collectAsState(initial = emptyList())
     val exerciseNames by viewModel.exerciseNames.collectAsState(initial = emptyList())
     val templates by viewModel.allTemplates.collectAsState(initial = emptyList())
+    val templateFolders by viewModel.templateFolders.collectAsState()
+    val openFolderId by viewModel.openFolderId.collectAsState()
     val loadSuggestions by viewModel.loadSuggestions.collectAsState()
     val weeklyStats by viewModel.weeklyStats.collectAsState()
     val trackRir by viewModel.trackRir.collectAsState()
+    val trackMiorep by viewModel.trackMiorep.collectAsState()
     val loadIncrementKg by viewModel.loadIncrementKg.collectAsState()
 
     // Texte et image d'accueil personnalisés
@@ -60,6 +62,19 @@ fun WorkoutScreen(
     // Objectifs configurables
     val weeklySessionsGoal by settingsManager.weeklySessionsGoal.collectAsState(initial = 4)
     val weeklyMinutesGoal by settingsManager.weeklyMinutesGoal.collectAsState(initial = 120)
+
+    // Personnalisation (réglages par appareil)
+    val showWeeklyGoals by settingsManager.showWeeklyGoals.collectAsState(initial = true)
+    val showSuggestions by settingsManager.showSuggestions.collectAsState(initial = true)
+    val plateCalculatorEnabled by settingsManager.plateCalculatorEnabled.collectAsState(initial = true)
+    val barWeightKg by settingsManager.barWeightKg.collectAsState(initial = 20f)
+    val restTimerEnabled by settingsManager.restTimerEnabled.collectAsState(initial = true)
+    val restTimerSound by settingsManager.restTimerSound.collectAsState(initial = true)
+    val restTimerVibration by settingsManager.restTimerVibration.collectAsState(initial = true)
+    val defaultRestSeconds by settingsManager.defaultRestSeconds.collectAsState(initial = 180)
+    // Raccourcis du dialogue « Nouvel exercice » : la liste réglée dans Réglages
+    // (elle était ignorée, le dialogue montrait toujours la liste d'origine)
+    val commonExercises by settingsManager.commonExercises.collectAsState(initial = SettingsManager.DEFAULT_EXERCISES)
 
     // Séance abandonnée détectée
     val staleWorkoutWarning by viewModel.staleWorkoutWarning.collectAsState()
@@ -103,20 +118,17 @@ fun WorkoutScreen(
     // ──────────────────────────────────────────────────────────────────
 
     // Couleurs pour les groupes de superset
-    val supersetColors = listOf(
-        androidx.compose.ui.graphics.Color(0xFFE91E63),
-        androidx.compose.ui.graphics.Color(0xFF2196F3),
-        androidx.compose.ui.graphics.Color(0xFFFF9800),
-        androidx.compose.ui.graphics.Color(0xFF9C27B0),
-        androidx.compose.ui.graphics.Color(0xFF00BCD4)
-    )
+    val supersetColors = SupersetColors
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("Séance en cours", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            if (activeWorkoutId != null) "Séance en cours" else "Séance",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
                         if (activeWorkoutId != null) {
                             WorkoutTimer(startTime = workoutStartTime)
                         }
@@ -144,7 +156,7 @@ fun WorkoutScreen(
                 ExtendedFloatingActionButton(
                     onClick = { showFinishDialog = true },
                     containerColor = Completed,
-                    contentColor = OnPrimary
+                    contentColor = OnCompleted
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -258,7 +270,7 @@ fun WorkoutScreen(
                         }
 
                         // ── Objectifs de la semaine ──────────────────────────
-                        weeklyStats?.let { stats ->
+                        weeklyStats?.takeIf { showWeeklyGoals }?.let { stats ->
                             Spacer(modifier = Modifier.height(24.dp))
                             WeeklyGoalsCard(
                                 stats = stats.copy(
@@ -340,7 +352,7 @@ fun WorkoutScreen(
                                                     exerciseWithSets = exerciseWithSets,
                                                     onAddSet = { viewModel.addSet(exerciseWithSets.exercise.id) },
                                                     onDeleteExercise = { viewModel.deleteExercise(exerciseWithSets) },
-                                                    onSetUpdated = { viewModel.updateSet(it) },
+                                                    onSetEdited = { set, edit -> viewModel.editSet(set, edit) },
                                                     onSetCompleted = { setId, completed ->
                                                         viewModel.toggleSetCompletion(setId, completed)
                                                         if (completed) {
@@ -351,12 +363,16 @@ fun WorkoutScreen(
                                                     },
                                                     onDeleteSet = { viewModel.deleteSet(it) },
                                                     onRestTimerStart = { setId, seconds ->
-                                                        restTimerState = RestTimerState(exerciseWithSets.exercise.id, setId, seconds)
+                                                        if (restTimerEnabled) {
+                                                            restTimerState = RestTimerState(exerciseWithSets.exercise.id, setId, seconds)
+                                                        }
                                                     },
                                                     onRestTimerStop = stopRestTimerFor,
                                                     supersetColor = supersetColor,
                                                     isCompactMode = true,
-                                                    loadIncrementKg = loadIncrementKg
+                                                    loadIncrementKg = loadIncrementKg,
+                                                    showPlateCalculator = plateCalculatorEnabled,
+                                                    defaultBarWeightKg = barWeightKg
                                                 )
                                             }
                                         }
@@ -368,6 +384,8 @@ fun WorkoutScreen(
                                         RestTimer(
                                             totalSeconds = restTimerState!!.seconds,
                                             timerKey = restTimerState!!.setId,
+                                            playSound = restTimerSound,
+                                            vibrate = restTimerVibration,
                                             onDismiss = { restTimerState = null }
                                         )
                                     }
@@ -383,7 +401,7 @@ fun WorkoutScreen(
                                         exerciseWithSets = exerciseWithSets,
                                         onAddSet = { viewModel.addSet(exerciseWithSets.exercise.id) },
                                         onDeleteExercise = { viewModel.deleteExercise(exerciseWithSets) },
-                                        onSetUpdated = { viewModel.updateSet(it) },
+                                        onSetEdited = { set, edit -> viewModel.editSet(set, edit) },
                                         onSetCompleted = { setId, completed ->
                                             viewModel.toggleSetCompletion(setId, completed)
                                             if (completed) {
@@ -394,12 +412,15 @@ fun WorkoutScreen(
                                         },
                                         onDeleteSet = { viewModel.deleteSet(it) },
                                         onRestTimerStart = { setId, seconds ->
-                                            restTimerState = RestTimerState(exerciseWithSets.exercise.id, setId, seconds)
+                                            if (restTimerEnabled) {
+                                                restTimerState = RestTimerState(exerciseWithSets.exercise.id, setId, seconds)
+                                            }
                                         },
                                         onRestTimerStop = stopRestTimerFor,
                                         supersetColor = supersetColor,
-                                        loadSuggestion = loadSuggestions[exerciseWithSets.exercise.id],
+                                        loadSuggestion = loadSuggestions[exerciseWithSets.exercise.id]?.takeIf { showSuggestions },
                                         showRir = trackRir,
+                                        showMiorep = trackMiorep,
                                         loadIncrementKg = loadIncrementKg,
                                         onApplySuggestion = { weight, reps ->
                                             viewModel.applySuggestedWeight(exerciseWithSets, weight, reps)
@@ -407,10 +428,14 @@ fun WorkoutScreen(
                                         activeRestTimerSetId = restTimerState
                                             ?.takeIf { it.exerciseId == exerciseWithSets.exercise.id }
                                             ?.setId,
+                                        showPlateCalculator = plateCalculatorEnabled,
+                                        defaultBarWeightKg = barWeightKg,
                                         restTimerContent = {
                                             RestTimer(
                                                 totalSeconds = restTimerState?.seconds ?: 0,
                                                 timerKey = restTimerState?.setId ?: -1L,
+                                                playSound = restTimerSound,
+                                                vibrate = restTimerVibration,
                                                 onDismiss = { restTimerState = null }
                                             )
                                         }
@@ -474,7 +499,9 @@ fun WorkoutScreen(
                 viewModel.addExercise(name, restTimeSeconds)
                 showAddExerciseDialog = false
             },
-            existingExerciseNames = exerciseNames
+            existingExerciseNames = exerciseNames,
+            commonExercises = commonExercises,
+            defaultRestSeconds = defaultRestSeconds
         )
     }
 
@@ -492,7 +519,16 @@ fun WorkoutScreen(
                     Text("• $completedSets/$totalSets série(s) complétée(s)")
                     if (workoutNotes.isNotBlank()) {
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text("📝 Note ajoutée", color = Primary)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.StickyNote2,
+                                contentDescription = null,
+                                tint = Primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Note ajoutée", color = Primary)
+                        }
                     }
                 }
             },
@@ -560,6 +596,9 @@ fun WorkoutScreen(
     if (showTemplateSelectionDialog) {
         TemplateSelectionDialog(
             templates = templates,
+            folders = templateFolders,
+            openFolderId = openFolderId,
+            onOpenFolder = { viewModel.openTemplateFolder(it) },
             onDismiss = { showTemplateSelectionDialog = false },
             onTemplateSelected = { templateId ->
                 viewModel.startWorkoutFromTemplate(templateId)
@@ -628,14 +667,19 @@ private fun PRCelebrationBanner(event: PrEvent, onDismiss: () -> Unit) {
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("🏆", fontSize = 28.sp)
-            Spacer(modifier = Modifier.width(10.dp))
+            Icon(
+                Icons.Default.EmojiEvents,
+                contentDescription = null,
+                tint = OnCompleted,
+                modifier = Modifier.size(28.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     "Nouveau record !",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
-                    color = Color.White
+                    color = OnCompleted
                 )
                 val detail = if (event.type == PrType.WEIGHT) {
                     val prev = formatPRValue(event.previousValue)
@@ -646,10 +690,10 @@ private fun PRCelebrationBanner(event: PrEvent, onDismiss: () -> Unit) {
                     val next = formatPRValue(event.newValue)
                     "${event.exerciseName} — 1RM : $next kg (précédent : $prev)"
                 }
-                Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.9f))
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = OnCompleted)
             }
             IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Fermer", tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Close, contentDescription = "Fermer", tint = OnCompleted, modifier = Modifier.size(16.dp))
             }
         }
     }
@@ -679,7 +723,7 @@ private fun WeeklyGoalsCard(stats: WeeklyStats) {
 
             // Séances
             WeeklyGoalRow(
-                emoji = "🏋️",
+                icon = Icons.Default.FitnessCenter,
                 label = "Séances",
                 current = stats.sessionsCount,
                 goal = stats.sessionsGoal,
@@ -690,7 +734,7 @@ private fun WeeklyGoalsCard(stats: WeeklyStats) {
 
             // Temps
             WeeklyGoalRow(
-                emoji = "⏱️",
+                icon = Icons.Default.Timer,
                 label = "Temps",
                 current = stats.totalMinutes,
                 goal = stats.minutesGoal,
@@ -714,11 +758,22 @@ private fun WeeklyGoalsCard(stats: WeeklyStats) {
 }
 
 @Composable
-private fun WeeklyGoalRow(emoji: String, label: String, current: Int, goal: Int, unit: String) {
+private fun WeeklyGoalRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    current: Int,
+    goal: Int,
+    unit: String
+) {
     val progress = (current.toFloat() / goal).coerceIn(0f, 1f)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(emoji, modifier = Modifier.width(22.dp), style = MaterialTheme.typography.bodyMedium)
-        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (progress >= 1f) Completed else OnSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -748,22 +803,59 @@ private fun WeeklyGoalRow(emoji: String, label: String, current: Int, goal: Int,
 @Composable
 private fun TemplateSelectionDialog(
     templates: List<TemplateWithExercises>,
+    folders: List<TemplateFolder>,
+    openFolderId: Long?,
+    onOpenFolder: (Long?) -> Unit,
     onDismiss: () -> Unit,
     onTemplateSelected: (Long) -> Unit
 ) {
+    // Le dernier dossier ouvert est rouvert directement
+    val openFolder = folders.find { it.id == openFolderId }
+    val visibleTemplates = templates.filter { it.template.folderId == openFolder?.id }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Choisir un template") },
+        // Fond uni pour que les cartes de séance s'en détachent
+        containerColor = Surface,
+        tonalElevation = 0.dp,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (openFolder != null) {
+                    IconButton(onClick = { onOpenFolder(null) }) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "Tous les dossiers")
+                    }
+                }
+                Text(openFolder?.name ?: "Choisir une séance")
+            }
+        },
         text = {
             androidx.compose.foundation.lazy.LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(templates, key = { it.template.id }) { templateWithExercises ->
+                if (openFolder == null) {
+                    items(folders, key = { "folder-${it.id}" }) { folder ->
+                        TemplateFolderCard(
+                            folder = folder,
+                            templateCount = templates.count { it.template.folderId == folder.id },
+                            onClick = { onOpenFolder(folder.id) },
+                            containerColor = SurfaceVariant
+                        )
+                    }
+                } else if (visibleTemplates.isEmpty()) {
+                    item {
+                        Text(
+                            text = "Aucune séance dans ce dossier",
+                            color = OnSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
+                    }
+                }
+                items(visibleTemplates, key = { it.template.id }) { templateWithExercises ->
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onTemplateSelected(templateWithExercises.template.id) },
-                        colors = CardDefaults.cardColors(containerColor = Surface)
+                        colors = CardDefaults.cardColors(containerColor = SurfaceVariant)
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(

@@ -90,3 +90,11 @@ secrets.properties
 
 # Windows
 Thumbs.db
+
+# Cle de signature (a sauvegarder ailleurs, hors du depot)
+keystore.properties
+keystore/
+*.jks
+
+# Captures de vérification du design (contiennent des données personnelles)
+.impeccable/review/

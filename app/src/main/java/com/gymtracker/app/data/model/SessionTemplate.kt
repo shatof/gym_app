@@ -13,5 +13,7 @@ data class SessionTemplate(
     val id: Long = 0,
     val name: String,
     val description: String = "",
+    /** Dossier de rangement (null = racine) */
+    val folderId: Long? = null,
     val createdAt: Long = System.currentTimeMillis()
 )

@@ -28,6 +28,7 @@ import com.gymtracker.app.data.model.ExerciseSet
 import com.gymtracker.app.data.model.ExerciseWithSets
 import com.gymtracker.app.data.model.LoadSuggestion
 import com.gymtracker.app.data.model.ProgressionTrend
+import com.gymtracker.app.data.model.SetEdit
 import com.gymtracker.app.data.model.formatKg
 import com.gymtracker.app.ui.theme.*
 import kotlin.math.roundToInt
@@ -40,7 +41,7 @@ fun ExerciseCard(
     exerciseWithSets: ExerciseWithSets,
     onAddSet: () -> Unit,
     onDeleteExercise: () -> Unit,
-    onSetUpdated: (ExerciseSet) -> Unit,
+    onSetEdited: (ExerciseSet, SetEdit) -> Unit, // (série, champ modifié)
     onSetCompleted: (Long, Boolean) -> Unit,
     onDeleteSet: (ExerciseSet) -> Unit,
     onRestTimerStart: (Long, Int) -> Unit = { _, _ -> }, // (setId, secondes)
@@ -48,14 +49,18 @@ fun ExerciseCard(
     supersetColor: Color? = null, // Couleur du superset si applicable
     isCompactMode: Boolean = false, // Mode compact pour affichage superset côte à côte
     loadSuggestion: LoadSuggestion? = null, // Suggestion issue des séances du même type
-    showRir: Boolean = true, // Afficher la colonne RIR
+    showRir: Boolean = true, // Afficher le sélecteur de RIR
+    showMiorep: Boolean = true, // Afficher le champ mioreps
     loadIncrementKg: Float = 1.25f, // Pas des boutons +/-
     onApplySuggestion: ((Float, Int?) -> Unit)? = null, // Appliquer la charge suggérée
     activeRestTimerSetId: Long? = null, // Série sous laquelle afficher le timer de repos
     restTimerContent: @Composable () -> Unit = {}, // Timer de repos, rendu sous la série active
+    showPlateCalculator: Boolean = false, // Bouton calculateur de disques (réglable)
+    defaultBarWeightKg: Float = 20f,      // Barre présélectionnée dans le calculateur
     modifier: Modifier = Modifier
 ) {
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showPlatesDialog by remember { mutableStateOf(false) }
     val supersetGroupId = exerciseWithSets.exercise.supersetGroupId
 
     Card(
@@ -109,6 +114,20 @@ fun ExerciseCard(
                         modifier = Modifier.weight(1f)
                     )
 
+                    if (showPlateCalculator) {
+                        IconButton(
+                            onClick = { showPlatesDialog = true },
+                            modifier = if (isCompactMode) Modifier.size(32.dp) else Modifier
+                        ) {
+                            Icon(
+                                Icons.Default.Calculate,
+                                contentDescription = "Calculateur de disques",
+                                tint = OnSurfaceVariant,
+                                modifier = if (isCompactMode) Modifier.size(18.dp) else Modifier
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = { showDeleteDialog = true },
                         modifier = if (isCompactMode) Modifier.size(32.dp) else Modifier
@@ -127,6 +146,7 @@ fun ExerciseCard(
                     Spacer(modifier = Modifier.height(6.dp))
                     ProgressionSuggestionPanel(
                         suggestion = loadSuggestion,
+                        showRirHint = showRir,
                         onApply = onApplySuggestion?.let { apply ->
                             { apply(loadSuggestion.suggestedWeight, loadSuggestion.suggestedReps) }
                         }
@@ -137,7 +157,7 @@ fun ExerciseCard(
 
                 // En-tête des colonnes (simplifié en mode compact)
                 if (!isCompactMode) {
-                    SetRowHeader(showRir = showRir)
+                    SetRowHeader()
                     Spacer(modifier = Modifier.height(6.dp))
                 }
 
@@ -159,18 +179,21 @@ fun ExerciseCard(
                         if (isCompactMode) {
                             CompactSetRow(
                                 set = set,
-                                onSetUpdated = onSetUpdated,
+                                onEdit = { edit -> onSetEdited(set, edit) },
                                 onSetCompleted = onCompleted,
                                 onDelete = { onDeleteSet(set) },
+                                showRir = showRir,
+                                showMiorep = showMiorep,
                                 loadIncrementKg = loadIncrementKg
                             )
                         } else {
                             SetRow(
                                 set = set,
-                                onSetUpdated = onSetUpdated,
+                                onEdit = { edit -> onSetEdited(set, edit) },
                                 onSetCompleted = onCompleted,
                                 onDelete = { onDeleteSet(set) },
                                 showRir = showRir,
+                                showMiorep = showMiorep,
                                 loadIncrementKg = loadIncrementKg
                             )
                         }
@@ -200,6 +223,18 @@ fun ExerciseCard(
     }
 
     // Dialog de confirmation suppression
+    if (showPlatesDialog) {
+        // Charge de la prochaine série à faire (sinon la dernière série)
+        val sets = exerciseWithSets.sets.sortedBy { it.setNumber }
+        val weight = (sets.firstOrNull { !it.isCompleted } ?: sets.lastOrNull())?.weight ?: 0f
+        PlateCalculatorDialog(
+            exerciseName = exerciseWithSets.exercise.name,
+            initialWeight = weight,
+            defaultBar = defaultBarWeightKg,
+            onDismiss = { showPlatesDialog = false }
+        )
+    }
+
     if (showDeleteDialog) {
         AlertDialog(
             onDismissRequest = { showDeleteDialog = false },
@@ -231,6 +266,7 @@ fun ExerciseCard(
 @Composable
 private fun ProgressionSuggestionPanel(
     suggestion: LoadSuggestion,
+    showRirHint: Boolean,
     onApply: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
@@ -262,29 +298,36 @@ private fun ProgressionSuggestionPanel(
             Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = accent)
             Spacer(modifier = Modifier.width(6.dp))
             Column(modifier = Modifier.weight(1f)) {
+                // Espaces insécables : une valeur ne se sépare jamais de son unité
                 Text(
                     text = buildString {
-                        append("Objectif : ")
+                        append("Objectif\u00A0: ")
                         if (suggestion.suggestedWeight > 0f) {
-                            append(formatKg(suggestion.suggestedWeight)).append(" kg")
-                            suggestion.suggestedReps?.takeIf { it > 0 }?.let { append(" × $it") }
+                            append(formatKg(suggestion.suggestedWeight)).append("\u00A0kg")
+                            suggestion.suggestedReps?.takeIf { it > 0 }?.let { append("\u00A0×\u00A0$it") }
                         } else {
                             // Exercice au poids du corps : objectif exprimé en répétitions
-                            append(suggestion.suggestedReps?.takeIf { it > 0 }?.let { "$it reps" } ?: "—")
+                            append(suggestion.suggestedReps?.takeIf { it > 0 }?.let { "$it\u00A0reps" } ?: "—")
                         }
-                        append("  •  ")
-                        append(suggestion.reason)
                     },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = accent,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.titleSmall,
+                    color = accent
                 )
+                Text(
+                    text = suggestion.reason.replace(" kg", "\u00A0kg").replace(" %", "\u00A0%"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = accent
+                )
+                // La dernière performance est l'info la plus utile en séance :
+                // deux lignes repliée, sans troncature muette
                 suggestion.lastSessionSummary?.let {
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = it,
                         style = MaterialTheme.typography.labelSmall,
                         color = OnSurfaceVariant,
-                        maxLines = if (expanded) 3 else 1
+                        maxLines = if (expanded) 4 else 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
             }
@@ -303,7 +346,7 @@ private fun ProgressionSuggestionPanel(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, color = OnSurface)
             }
-            if (!suggestion.usedRir) {
+            if (showRirHint && !suggestion.usedRir) {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     "Astuce : renseigne la colonne RIR (reps encore en réserve) pour affiner la suggestion.",
@@ -325,7 +368,7 @@ private fun ProgressionSuggestionPanel(
 
 /** En-tête des colonnes d'une liste de séries */
 @Composable
-private fun SetRowHeader(showRir: Boolean, modifier: Modifier = Modifier) {
+private fun SetRowHeader(modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -337,13 +380,7 @@ private fun SetRowHeader(showRir: Boolean, modifier: Modifier = Modifier) {
         HeaderLabel("Poids", Modifier.weight(WEIGHT_COLUMN_WEIGHT))
         Spacer(modifier = Modifier.width(COLUMN_SPACING))
         HeaderLabel("Reps", Modifier.weight(REPS_COLUMN_WEIGHT))
-        Spacer(modifier = Modifier.width(COLUMN_SPACING))
-        HeaderLabel("Mio", Modifier.weight(SMALL_COLUMN_WEIGHT))
-        if (showRir) {
-            Spacer(modifier = Modifier.width(COLUMN_SPACING))
-            HeaderLabel("RIR", Modifier.weight(SMALL_COLUMN_WEIGHT))
-        }
-        Spacer(modifier = Modifier.width(CHECKBOX_SIZE))
+        Spacer(modifier = Modifier.width(CHECKBOX_SIZE + COLUMN_SPACING))
     }
 }
 
@@ -354,123 +391,161 @@ private fun HeaderLabel(text: String, modifier: Modifier = Modifier) {
         style = MaterialTheme.typography.labelSmall,
         color = OnSurfaceVariant,
         modifier = modifier,
-        textAlign = TextAlign.Center
+        textAlign = TextAlign.Center,
+        // « Série » est plus large que le rond du numéro : on déborde
+        // légèrement plutôt que de couper le mot en « Séri / e »
+        maxLines = 1,
+        softWrap = false,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Visible
     )
 }
 
 private val SET_NUMBER_SIZE = 30.dp
 private val CHECKBOX_SIZE = 40.dp
 private val COLUMN_SPACING = 4.dp
-private const val WEIGHT_COLUMN_WEIGHT = 1.6f
-private const val REPS_COLUMN_WEIGHT = 0.9f
-private const val SMALL_COLUMN_WEIGHT = 0.7f
+private val STEP_BUTTON_SIZE = 26.dp
+private val SUB_ROW_HEIGHT = 24.dp
+
+// Le poids a besoin d'un peu plus de place que les reps (décimales)
+private const val WEIGHT_COLUMN_WEIGHT = 1.25f
+private const val REPS_COLUMN_WEIGHT = 1f
 
 /**
- * Ligne représentant une série.
+ * Ligne représentant une série, sur deux niveaux pour éviter l'empilement de
+ * champs minuscules :
  *
- * Le poids se règle indifféremment avec les boutons +/- (pas configuré dans les
- * paramètres) ou en tapant la valeur au clavier. Un appui sur le numéro de série
- * ouvre l'édition détaillée (RIR, mioreps, suppression).
+ *  - niveau principal : poids et répétitions, chacun réglable avec ses boutons
+ *    +/- ou au clavier, puis la validation ;
+ *  - sous-ligne facultative : mioreps et RIR, saisis moins souvent.
+ *
+ * Un appui sur le numéro de série ouvre l'édition détaillée (et la suppression).
  */
 @Composable
 fun SetRow(
     set: ExerciseSet,
-    onSetUpdated: (ExerciseSet) -> Unit,
+    onEdit: (SetEdit) -> Unit,
     onSetCompleted: (Boolean) -> Unit,
     onDelete: () -> Unit,
     showRir: Boolean = true,
+    showMiorep: Boolean = true,
     loadIncrementKg: Float = 1.25f,
     modifier: Modifier = Modifier
 ) {
     var showEditDialog by remember { mutableStateOf(false) }
     val backgroundColor = if (set.isCompleted) Completed.copy(alpha = 0.2f) else SurfaceVariant
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
             .background(backgroundColor)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 4.dp, vertical = 4.dp)
     ) {
-        // Numéro de série : ouvre l'édition détaillée
-        Box(
-            modifier = Modifier
-                .size(SET_NUMBER_SIZE)
-                .clip(CircleShape)
-                .background(if (set.isCompleted) Completed else Primary)
-                .clickable { showEditDialog = true },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = "${set.setNumber}",
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
+        // ── Niveau principal : poids, reps, validation ──
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // Numéro de série : ouvre l'édition détaillée
+            Box(
+                modifier = Modifier
+                    .size(SET_NUMBER_SIZE)
+                    .clip(CircleShape)
+                    .background(if (set.isCompleted) Completed else Primary)
+                    .clickable { showEditDialog = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "${set.setNumber}",
+                    color = if (set.isCompleted) OnCompleted else OnPrimary,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
 
-        Spacer(modifier = Modifier.width(COLUMN_SPACING))
-
-        // Poids : boutons +/- et saisie clavier
-        WeightInputWithButtons(
-            value = set.weight,
-            onValueChange = { onSetUpdated(set.copy(weight = it)) },
-            increment = loadIncrementKg,
-            modifier = Modifier.weight(WEIGHT_COLUMN_WEIGHT)
-        )
-
-        Spacer(modifier = Modifier.width(COLUMN_SPACING))
-
-        // Répétitions
-        IntField(
-            value = set.reps.takeIf { it > 0 },
-            onValueChange = { onSetUpdated(set.copy(reps = it ?: 0)) },
-            placeholder = "reps",
-            maxDigits = 3,
-            modifier = Modifier.weight(REPS_COLUMN_WEIGHT)
-        )
-
-        Spacer(modifier = Modifier.width(COLUMN_SPACING))
-
-        // Mioreps (optionnel)
-        IntField(
-            value = set.miorep?.takeIf { it > 0 },
-            onValueChange = { onSetUpdated(set.copy(miorep = it)) },
-            placeholder = "—",
-            maxDigits = 2,
-            modifier = Modifier.weight(SMALL_COLUMN_WEIGHT)
-        )
-
-        // RIR (répétitions encore en réserve)
-        if (showRir) {
             Spacer(modifier = Modifier.width(COLUMN_SPACING))
-            IntField(
-                value = set.rir,
-                onValueChange = { onSetUpdated(set.copy(rir = it?.coerceAtMost(10))) },
-                placeholder = "—",
-                maxDigits = 2,
-                modifier = Modifier.weight(SMALL_COLUMN_WEIGHT)
+
+            // Poids : boutons +/- ou saisie clavier
+            WeightInputWithButtons(
+                value = set.weight,
+                onValueChange = { onEdit(SetEdit.Weight(it)) },
+                increment = loadIncrementKg,
+                modifier = Modifier.weight(WEIGHT_COLUMN_WEIGHT)
+            )
+
+            Spacer(modifier = Modifier.width(COLUMN_SPACING))
+
+            // Répétitions : boutons +/- ou saisie clavier
+            RepsInputWithButtons(
+                value = set.reps,
+                onValueChange = { onEdit(SetEdit.Reps(it)) },
+                modifier = Modifier.weight(REPS_COLUMN_WEIGHT)
+            )
+
+            Spacer(modifier = Modifier.width(COLUMN_SPACING))
+
+            // Checkbox de validation
+            Checkbox(
+                checked = set.isCompleted,
+                onCheckedChange = onSetCompleted,
+                modifier = Modifier.size(CHECKBOX_SIZE),
+                colors = CheckboxDefaults.colors(
+                    checkedColor = Completed,
+                    uncheckedColor = OnSurfaceVariant
+                )
             )
         }
 
-        // Checkbox de validation
-        Checkbox(
-            checked = set.isCompleted,
-            onCheckedChange = onSetCompleted,
-            modifier = Modifier.size(CHECKBOX_SIZE),
-            colors = CheckboxDefaults.colors(
-                checkedColor = Completed,
-                uncheckedColor = OnSurfaceVariant
-            )
-        )
+        // ── Sous-ligne : mioreps et RIR ──
+        if (showMiorep || showRir) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = SET_NUMBER_SIZE + COLUMN_SPACING),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (showMiorep) {
+                    Text(
+                        "mio",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OnSurfaceVariant
+                    )
+                    IntField(
+                        value = set.miorep?.takeIf { it > 0 },
+                        onValueChange = { onEdit(SetEdit.Miorep(it)) },
+                        placeholder = "—",
+                        maxDigits = 2,
+                        height = SUB_ROW_HEIGHT,
+                        textStyle = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.width(40.dp)
+                    )
+                }
+
+                if (showRir) {
+                    Text(
+                        "RIR",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OnSurfaceVariant
+                    )
+                    RirChips(
+                        value = set.rir,
+                        onValueChange = { onEdit(SetEdit.Rir(it)) },
+                        height = SUB_ROW_HEIGHT,
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
     }
 
     if (showEditDialog) {
         SetEditDialog(
             set = set,
             loadIncrementKg = loadIncrementKg,
-            onSetUpdated = onSetUpdated,
+            onEdit = onEdit,
+            showRir = showRir,
+            showMiorep = showMiorep,
             onDelete = {
                 showEditDialog = false
                 onDelete()
@@ -488,9 +563,11 @@ fun SetRow(
 @Composable
 fun CompactSetRow(
     set: ExerciseSet,
-    onSetUpdated: (ExerciseSet) -> Unit,
+    onEdit: (SetEdit) -> Unit,
     onSetCompleted: (Boolean) -> Unit,
     onDelete: () -> Unit,
+    showRir: Boolean = true,
+    showMiorep: Boolean = true,
     loadIncrementKg: Float = 1.25f,
     modifier: Modifier = Modifier
 ) {
@@ -517,7 +594,7 @@ fun CompactSetRow(
         ) {
             Text(
                 text = "${set.setNumber}",
-                color = Color.White,
+                color = if (set.isCompleted) OnCompleted else OnPrimary,
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -526,7 +603,7 @@ fun CompactSetRow(
         // Poids
         WeightField(
             value = set.weight,
-            onValueChange = { onSetUpdated(set.copy(weight = it)) },
+            onValueChange = { onEdit(SetEdit.Weight(it)) },
             placeholder = "kg",
             height = 26.dp,
             textStyle = MaterialTheme.typography.bodySmall,
@@ -536,7 +613,7 @@ fun CompactSetRow(
         // Reps
         IntField(
             value = set.reps.takeIf { it > 0 },
-            onValueChange = { onSetUpdated(set.copy(reps = it ?: 0)) },
+            onValueChange = { onEdit(SetEdit.Reps(it ?: 0)) },
             placeholder = "reps",
             maxDigits = 3,
             height = 26.dp,
@@ -560,7 +637,9 @@ fun CompactSetRow(
         SetEditDialog(
             set = set,
             loadIncrementKg = loadIncrementKg,
-            onSetUpdated = onSetUpdated,
+            onEdit = onEdit,
+            showRir = showRir,
+            showMiorep = showMiorep,
             onDelete = {
                 showEditDialog = false
                 onDelete()
@@ -571,23 +650,26 @@ fun CompactSetRow(
 }
 
 /**
- * Édition détaillée d'une série : poids (+/- ou clavier), reps, mioreps, RIR.
+ * Édition détaillée d'une série : poids (+/- ou clavier), reps, et selon les
+ * réglages mioreps et RIR.
  *
- * Le dialogue travaille sur un brouillon local : les appuis rapides sur +/- ne
- * se perdent pas en attendant l'écriture en base.
+ * Le dialogue affiche un brouillon local : les appuis rapides sur +/- ne se
+ * perdent pas en attendant l'écriture en base.
  */
 @Composable
 fun SetEditDialog(
     set: ExerciseSet,
     loadIncrementKg: Float,
-    onSetUpdated: (ExerciseSet) -> Unit,
+    onEdit: (SetEdit) -> Unit,
     onDelete: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    showRir: Boolean = true,
+    showMiorep: Boolean = true
 ) {
     var draft by remember(set.id) { mutableStateOf(set) }
-    val update: (ExerciseSet) -> Unit = { updated ->
-        draft = updated
-        onSetUpdated(updated)
+    val update: (SetEdit) -> Unit = { edit ->
+        draft = edit.applyTo(draft)
+        onEdit(edit)
     }
 
     AlertDialog(
@@ -600,12 +682,12 @@ fun SetEditDialog(
                 Text("Poids (kg)", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StepButton(Icons.Default.Remove, "Diminuer le poids") {
-                        update(draft.copy(weight = roundWeight((draft.weight - loadIncrementKg).coerceAtLeast(0f))))
+                    DialogStepButton(Icons.Default.Remove, "Diminuer le poids") {
+                        update(SetEdit.Weight(roundWeight((draft.weight - loadIncrementKg).coerceAtLeast(0f))))
                     }
                     WeightField(
                         value = draft.weight,
-                        onValueChange = { update(draft.copy(weight = it)) },
+                        onValueChange = { update(SetEdit.Weight(it)) },
                         placeholder = "kg",
                         height = 40.dp,
                         textStyle = MaterialTheme.typography.titleMedium,
@@ -613,8 +695,8 @@ fun SetEditDialog(
                             .weight(1f)
                             .padding(horizontal = 8.dp)
                     )
-                    StepButton(Icons.Default.Add, "Augmenter le poids") {
-                        update(draft.copy(weight = roundWeight(draft.weight + loadIncrementKg)))
+                    DialogStepButton(Icons.Default.Add, "Augmenter le poids") {
+                        update(SetEdit.Weight(roundWeight(draft.weight + loadIncrementKg)))
                     }
                 }
 
@@ -624,12 +706,12 @@ fun SetEditDialog(
                 Text("Répétitions", style = MaterialTheme.typography.labelMedium, color = OnSurfaceVariant)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    StepButton(Icons.Default.Remove, "Moins de reps") {
-                        if (draft.reps > 0) update(draft.copy(reps = draft.reps - 1))
+                    DialogStepButton(Icons.Default.Remove, "Moins de reps") {
+                        if (draft.reps > 0) update(SetEdit.Reps(draft.reps - 1))
                     }
                     IntField(
                         value = draft.reps.takeIf { it > 0 },
-                        onValueChange = { update(draft.copy(reps = it ?: 0)) },
+                        onValueChange = { update(SetEdit.Reps(it ?: 0)) },
                         placeholder = "reps",
                         maxDigits = 3,
                         height = 40.dp,
@@ -638,66 +720,54 @@ fun SetEditDialog(
                             .weight(1f)
                             .padding(horizontal = 8.dp)
                     )
-                    StepButton(Icons.Default.Add, "Plus de reps") {
-                        update(draft.copy(reps = draft.reps + 1))
+                    DialogStepButton(Icons.Default.Add, "Plus de reps") {
+                        update(SetEdit.Reps(draft.reps + 1))
                     }
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
 
                 // Mioreps
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Mioreps",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = OnSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IntField(
-                        value = draft.miorep?.takeIf { it > 0 },
-                        onValueChange = { update(draft.copy(miorep = it)) },
-                        placeholder = "—",
-                        maxDigits = 2,
-                        height = 36.dp,
-                        modifier = Modifier.width(72.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                // RIR
-                Text(
-                    "RIR — reps encore en réserve",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = OnSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(0, 1, 2, 3, 4).forEach { value ->
-                        val selected = draft.rir == value
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (selected) Primary else SurfaceVariant)
-                                .clickable { update(draft.copy(rir = if (selected) null else value)) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "$value",
-                                color = if (selected) Color.White else OnSurface,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                            )
-                        }
+                if (showMiorep) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Mioreps",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = OnSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IntField(
+                            value = draft.miorep?.takeIf { it > 0 },
+                            onValueChange = { update(SetEdit.Miorep(it)) },
+                            placeholder = "—",
+                            maxDigits = 2,
+                            height = 36.dp,
+                            modifier = Modifier.width(72.dp)
+                        )
                     }
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    "0 = échec technique, 3+ = grosse marge. Base du calcul de progression.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = OnSurfaceVariant
-                )
+
+                // RIR
+                if (showRir) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        "RIR — reps encore en réserve",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = OnSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    RirChips(
+                        value = draft.rir,
+                        onValueChange = { update(SetEdit.Rir(it)) },
+                        height = 36.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "0 = échec technique, 3+ = grosse marge. Base du calcul de progression.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OnSurfaceVariant
+                    )
+                }
             }
         },
         confirmButton = {
@@ -710,7 +780,7 @@ fun SetEditDialog(
 }
 
 @Composable
-private fun StepButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+private fun DialogStepButton(icon: ImageVector, description: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(36.dp)
@@ -751,21 +821,13 @@ fun WeightInputWithButtons(
         onValueChange(next)
     }
 
-    Row(
+    StepperField(
         modifier = modifier,
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+        onDecrement = { step(-increment) },
+        decrementLabel = "Diminuer le poids",
+        onIncrement = { step(increment) },
+        incrementLabel = "Augmenter le poids"
     ) {
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .clickable { step(-increment) },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Remove, contentDescription = "Diminuer", modifier = Modifier.size(16.dp), tint = Primary)
-        }
-
         NumberTextField(
             text = text,
             onTextChange = { raw ->
@@ -779,15 +841,123 @@ fun WeightInputWithButtons(
             textStyle = textStyle,
             modifier = Modifier.weight(1f)
         )
+    }
+}
 
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(CircleShape)
-                .clickable { step(increment) },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "Augmenter", modifier = Modifier.size(16.dp), tint = Primary)
+/**
+ * Répétitions réglables au clavier **ou** avec les boutons +/-.
+ * Même principe que le poids : l'état local encaisse les appuis rapides.
+ */
+@Composable
+fun RepsInputWithButtons(
+    value: Int,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    fieldHeight: Dp = 32.dp,
+    textStyle: TextStyle = MaterialTheme.typography.bodyMedium
+) {
+    var text by remember { mutableStateOf(repsToText(value)) }
+
+    LaunchedEffect(value) {
+        if (parseReps(text) != value) text = repsToText(value)
+    }
+
+    val step: (Int) -> Unit = { delta ->
+        val next = (parseReps(text) + delta).coerceIn(0, 999)
+        text = repsToText(next)
+        onValueChange(next)
+    }
+
+    StepperField(
+        modifier = modifier,
+        onDecrement = { step(-1) },
+        decrementLabel = "Une répétition de moins",
+        onIncrement = { step(1) },
+        incrementLabel = "Une répétition de plus"
+    ) {
+        NumberTextField(
+            text = text,
+            onTextChange = { raw ->
+                val sanitized = raw.filter { it.isDigit() }.take(3)
+                text = sanitized
+                onValueChange(parseReps(sanitized))
+            },
+            placeholder = "reps",
+            keyboardType = KeyboardType.Number,
+            height = fieldHeight,
+            textStyle = textStyle,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+/** Champ encadré par un bouton - et un bouton +. */
+@Composable
+private fun StepperField(
+    onDecrement: () -> Unit,
+    decrementLabel: String,
+    onIncrement: () -> Unit,
+    incrementLabel: String,
+    modifier: Modifier = Modifier,
+    field: @Composable RowScope.() -> Unit
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        StepIcon(Icons.Default.Remove, decrementLabel, onDecrement)
+        field()
+        StepIcon(Icons.Default.Add, incrementLabel, onIncrement)
+    }
+}
+
+@Composable
+private fun StepIcon(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .size(STEP_BUTTON_SIZE)
+            .clip(CircleShape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = label, modifier = Modifier.size(16.dp), tint = Primary)
+    }
+}
+
+/**
+ * Sélecteur de RIR : un appui pour choisir, un appui sur la valeur active
+ * pour l'effacer. Plus rapide qu'un champ texte entre deux séries.
+ */
+@Composable
+fun RirChips(
+    value: Int?,
+    onValueChange: (Int?) -> Unit,
+    modifier: Modifier = Modifier,
+    height: Dp = 32.dp
+) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        (0..4).forEach { level ->
+            val selected = value == level
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(height)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) Primary else FieldWell)
+                    .clickable { onValueChange(if (selected) null else level) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "$level",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (selected) OnPrimary else OnSurfaceVariant,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                )
+            }
         }
     }
 }
@@ -883,7 +1053,7 @@ private fun NumberTextField(
         modifier = modifier
             .height(height)
             .clip(RoundedCornerShape(6.dp))
-            .background(Background)
+            .background(FieldWell)
             .onFocusChanged { hasFocus = it.isFocused }
             .padding(horizontal = 2.dp, vertical = 4.dp),
         textStyle = textStyle.copy(
@@ -907,6 +1077,11 @@ private fun NumberTextField(
 
 /** Affichage d'un poids dans un champ : 0 devient vide. */
 private fun weightToText(value: Float): String = if (value <= 0f) "" else formatKg(value)
+
+/** Affichage d'un nombre de reps : 0 devient vide. */
+private fun repsToText(value: Int): String = if (value <= 0) "" else value.toString()
+
+private fun parseReps(text: String): Int = text.toIntOrNull() ?: 0
 
 /** Ne garde que des chiffres et un seul séparateur décimal (2 décimales max). */
 private fun sanitizeWeight(raw: String): String {

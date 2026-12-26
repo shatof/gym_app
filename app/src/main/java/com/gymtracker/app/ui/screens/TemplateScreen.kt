@@ -21,48 +21,87 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.gymtracker.app.data.model.SessionTemplate
 import com.gymtracker.app.data.model.TemplateExercise
+import com.gymtracker.app.data.model.TemplateFolder
 import com.gymtracker.app.data.model.TemplateWithExercises
 import com.gymtracker.app.ui.theme.*
-import com.gymtracker.app.util.matchesSearch
+import com.gymtracker.app.data.SettingsManager
+import com.gymtracker.app.ui.components.TypoCorrectionPrompt
+import com.gymtracker.app.ui.components.FolderNameDialog
+import com.gymtracker.app.ui.components.MoveToFolderDialog
+import com.gymtracker.app.ui.components.TemplateFolderCard
+import com.gymtracker.app.util.ExerciseNameCheck
+import com.gymtracker.app.util.ExerciseNames
 import com.gymtracker.app.ui.viewmodel.TemplateViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TemplateScreen(
     viewModel: TemplateViewModel,
+    defaultRestSeconds: Int = 180,
+    commonExercises: List<String> = SettingsManager.DEFAULT_EXERCISES,
     modifier: Modifier = Modifier
 ) {
     val templates by viewModel.allTemplatesWithExercises.collectAsState(initial = emptyList())
     val editingTemplateId by viewModel.editingTemplateId.collectAsState()
     val editingExercises by viewModel.editingTemplateExercises.collectAsState(initial = emptyList())
     val exerciseNames by viewModel.exerciseNames.collectAsState(initial = emptyList())
+    val folders by viewModel.folders.collectAsState()
+    val openFolderId by viewModel.openFolderId.collectAsState()
+    val openFolder = folders.find { it.id == openFolderId }
+
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var folderToRename by remember { mutableStateOf<TemplateFolder?>(null) }
+    var folderToDelete by remember { mutableStateOf<TemplateFolder?>(null) }
+    var templateToMove by remember { mutableStateOf<SessionTemplate?>(null) }
 
     var showCreateTemplateDialog by remember { mutableStateOf(false) }
     var showAddExerciseDialog by remember { mutableStateOf(false) }
     var templateToDelete by remember { mutableStateOf<SessionTemplate?>(null) }
 
     // Couleurs pour les groupes de superset
-    val supersetColors = listOf(
-        Color(0xFFE91E63), // Pink
-        Color(0xFF2196F3), // Blue
-        Color(0xFFFF9800), // Orange
-        Color(0xFF9C27B0), // Purple
-        Color(0xFF00BCD4)  // Cyan
-    )
+    val supersetColors = SupersetColors
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        if (editingTemplateId != null) "Édition de la séance" else "Mes Séances",
-                        style = MaterialTheme.typography.titleLarge
+                        when {
+                            editingTemplateId != null -> "Édition de la séance"
+                            openFolder != null -> openFolder.name
+                            else -> "Mes séances"
+                        },
+                        style = MaterialTheme.typography.headlineSmall
                     )
                 },
                 navigationIcon = {
                     if (editingTemplateId != null) {
                         IconButton(onClick = { viewModel.selectTemplateForEditing(null) }) {
                             Icon(Icons.Default.ArrowBack, contentDescription = "Retour")
+                        }
+                    } else if (openFolder != null) {
+                        IconButton(onClick = { viewModel.openFolder(null) }) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Tous les dossiers")
+                        }
+                    }
+                },
+                actions = {
+                    if (editingTemplateId == null) {
+                        if (openFolder != null) {
+                            IconButton(onClick = { folderToRename = openFolder }) {
+                                Icon(Icons.Default.Edit, contentDescription = "Renommer le dossier")
+                            }
+                            IconButton(onClick = { folderToDelete = openFolder }) {
+                                Icon(
+                                    Icons.Default.Delete,
+                                    contentDescription = "Supprimer le dossier",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        } else {
+                            IconButton(onClick = { showCreateFolderDialog = true }) {
+                                Icon(Icons.Default.CreateNewFolder, contentDescription = "Nouveau dossier", tint = Primary)
+                            }
                         }
                     }
                 },
@@ -99,8 +138,11 @@ fun TemplateScreen(
     ) { paddingValues ->
 
         if (editingTemplateId == null) {
-            // Liste des templates
-            if (templates.isEmpty()) {
+            // Séances du dossier ouvert (ou de la racine) + dossiers à la racine
+            val visibleTemplates = templates.filter { it.template.folderId == openFolder?.id }
+            val visibleFolders = if (openFolder == null) folders else emptyList()
+
+            if (openFolder == null && templates.isEmpty() && folders.isEmpty()) {
                 EmptyTemplatesView(
                     modifier = Modifier
                         .fillMaxSize()
@@ -115,10 +157,33 @@ fun TemplateScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(vertical = 16.dp)
                 ) {
-                    items(templates, key = { it.template.id }) { templateWithExercises ->
+                    items(visibleFolders, key = { "folder-${it.id}" }) { folder ->
+                        TemplateFolderCard(
+                            folder = folder,
+                            templateCount = templates.count { it.template.folderId == folder.id },
+                            onClick = { viewModel.openFolder(folder.id) }
+                        )
+                    }
+
+                    if (openFolder != null && visibleTemplates.isEmpty()) {
+                        item {
+                            Text(
+                                text = "Dossier vide\nCrée une séance avec le bouton +\nou déplace une séance existante ici",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = OnSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp)
+                            )
+                        }
+                    }
+
+                    items(visibleTemplates, key = { it.template.id }) { templateWithExercises ->
                         TemplateCard(
                             templateWithExercises = templateWithExercises,
                             onClick = { viewModel.selectTemplateForEditing(templateWithExercises.template.id) },
+                            onMove = { templateToMove = templateWithExercises.template },
                             onDelete = { templateToDelete = templateWithExercises.template }
                         )
                     }
@@ -287,7 +352,70 @@ fun TemplateScreen(
                 viewModel.addExerciseToTemplate(name, setsCount, restTimeSeconds)
                 showAddExerciseDialog = false
             },
-            existingExerciseNames = exerciseNames
+            existingExerciseNames = exerciseNames,
+            commonExercises = commonExercises,
+            defaultRestSeconds = defaultRestSeconds
+        )
+    }
+
+    // Dialogs dossiers
+    if (showCreateFolderDialog) {
+        FolderNameDialog(
+            title = "Nouveau dossier",
+            confirmLabel = "Créer",
+            onDismiss = { showCreateFolderDialog = false },
+            onConfirm = { name ->
+                viewModel.createFolder(name)
+                showCreateFolderDialog = false
+            }
+        )
+    }
+
+    folderToRename?.let { folder ->
+        FolderNameDialog(
+            title = "Renommer le dossier",
+            confirmLabel = "Renommer",
+            initialName = folder.name,
+            onDismiss = { folderToRename = null },
+            onConfirm = { name ->
+                viewModel.renameFolder(folder, name)
+                folderToRename = null
+            }
+        )
+    }
+
+    folderToDelete?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { folderToDelete = null },
+            title = { Text("Supprimer le dossier ?") },
+            text = { Text("Le dossier \"${folder.name}\" sera supprimé. Ses séances sont conservées et remises dans « Mes séances ».") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteFolder(folder)
+                        folderToDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Supprimer")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { folderToDelete = null }) { Text("Annuler") }
+            }
+        )
+    }
+
+    templateToMove?.let { template ->
+        MoveToFolderDialog(
+            templateName = template.name,
+            folders = folders,
+            currentFolderId = template.folderId,
+            onDismiss = { templateToMove = null },
+            onMove = { folderId ->
+                viewModel.moveTemplateToFolder(template, folderId)
+                templateToMove = null
+            }
         )
     }
 
@@ -359,6 +487,7 @@ private fun EmptyTemplatesView(modifier: Modifier = Modifier) {
 private fun TemplateCard(
     templateWithExercises: TemplateWithExercises,
     onClick: () -> Unit,
+    onMove: () -> Unit,
     onDelete: () -> Unit
 ) {
     Card(
@@ -408,6 +537,13 @@ private fun TemplateCard(
             }
 
             Row {
+                IconButton(onClick = onMove) {
+                    Icon(
+                        Icons.Default.DriveFileMove,
+                        contentDescription = "Déplacer vers un dossier",
+                        tint = OnSurfaceVariant
+                    )
+                }
                 IconButton(onClick = onClick) {
                     Icon(
                         Icons.Default.Edit,
@@ -678,36 +814,44 @@ private fun CreateTemplateDialog(
 private fun AddTemplateExerciseDialog(
     onDismiss: () -> Unit,
     onConfirm: (name: String, setsCount: Int, restTimeSeconds: Int) -> Unit,
-    existingExerciseNames: List<String>
+    existingExerciseNames: List<String>,
+    commonExercises: List<String> = SettingsManager.DEFAULT_EXERCISES,
+    defaultRestSeconds: Int = 180
 ) {
     var name by remember { mutableStateOf("") }
     var setsCount by remember { mutableStateOf("3") }
-    var restTimeSeconds by remember { mutableStateOf("180") }
+    var restTimeSeconds by remember { mutableStateOf(defaultRestSeconds.toString()) }
     var expanded by remember { mutableStateOf(false) }
+    // Nom connu proposé quand le nom saisi ressemble à une faute de frappe
+    var typoSuggestion by remember { mutableStateOf<String?>(null) }
 
-    // Prioriser : exercices par défaut > exercices existants > tous les exercices
-    val filteredNames = remember(name, existingExerciseNames) {
-        if (name.isBlank()) {
-            emptyList()
-        } else {
-            val defaultExercises = com.gymtracker.app.data.SettingsManager.DEFAULT_EXERCISES
-            val allExercises = com.gymtracker.app.data.SettingsManager.ALL_EXERCISES
-
-            // D'abord les exercices par défaut qui matchent
-            val fromDefault = defaultExercises.filter {
-                matchesSearch(it, name) && it != name
+    val knownNames = remember(existingExerciseNames, commonExercises) {
+        existingExerciseNames + commonExercises + SettingsManager.ALL_EXERCISES
+    }
+    val confirmWith: (String) -> Unit = { exerciseName ->
+        onConfirm(exerciseName, setsCount.toIntOrNull() ?: 3, restTimeSeconds.toIntOrNull() ?: defaultRestSeconds)
+    }
+    val submit: () -> Unit = {
+        val typed = name.trim()
+        when (val check = ExerciseNames.check(typed, knownNames)) {
+            is ExerciseNameCheck.Known -> confirmWith(check.canonical)
+            is ExerciseNameCheck.LikelyTypo -> {
+                typoSuggestion = check.suggestion
+                expanded = false
             }
-            // Ensuite les exercices existants
-            val fromExisting = existingExerciseNames.filter {
-                matchesSearch(it, name) && it != name && !fromDefault.contains(it)
-            }
-            // Enfin tous les autres
-            val fromAll = allExercises.filter {
-                matchesSearch(it, name) && it != name && !fromDefault.contains(it) && !fromExisting.contains(it)
-            }
-
-            (fromDefault + fromExisting + fromAll).take(3)
+            ExerciseNameCheck.New -> confirmWith(typed)
         }
+    }
+
+    // Suggestions tolérantes aux fautes : favoris, puis historique, puis catalogue
+    val suggestions = remember(name, existingExerciseNames, commonExercises) {
+        ExerciseNames.suggest(
+            query = name,
+            favorites = commonExercises,
+            history = existingExerciseNames,
+            catalog = SettingsManager.ALL_EXERCISES,
+            exclude = listOf(name)
+        )
     }
 
     AlertDialog(
@@ -716,7 +860,7 @@ private fun AddTemplateExerciseDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 ExposedDropdownMenuBox(
-                    expanded = expanded && filteredNames.isNotEmpty(),
+                    expanded = expanded && suggestions.isNotEmpty(),
                     onExpandedChange = { expanded = it }
                 ) {
                     OutlinedTextField(
@@ -724,6 +868,7 @@ private fun AddTemplateExerciseDialog(
                         onValueChange = {
                             name = it
                             expanded = true
+                            typoSuggestion = null
                         },
                         label = { Text("Nom de l'exercice") },
                         placeholder = { Text("Ex: Développé couché") },
@@ -734,19 +879,47 @@ private fun AddTemplateExerciseDialog(
                     )
 
                     ExposedDropdownMenu(
-                        expanded = expanded && filteredNames.isNotEmpty(),
+                        expanded = expanded && suggestions.isNotEmpty(),
                         onDismissRequest = { expanded = false }
                     ) {
-                        filteredNames.forEach { suggestion ->
+                        suggestions.forEach { suggestion ->
+                            val group = SettingsManager.getMuscleGroup(suggestion.name)
                             DropdownMenuItem(
-                                text = { Text(suggestion) },
+                                text = { Text(suggestion.name) },
+                                leadingIcon = {
+                                    Icon(
+                                        if (suggestion.fromHistory) Icons.Default.History else Icons.Default.FitnessCenter,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                trailingIcon = {
+                                    if (group != SettingsManager.Companion.MuscleGroup.OTHER) {
+                                        Text(
+                                            group.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = OnSurfaceVariant
+                                        )
+                                    }
+                                },
                                 onClick = {
-                                    name = suggestion
+                                    name = suggestion.name
                                     expanded = false
+                                    typoSuggestion = null
                                 }
                             )
                         }
                     }
+                }
+
+                // Faute de frappe probable : on demande avant de créer un doublon
+                typoSuggestion?.let { suggestion ->
+                    TypoCorrectionPrompt(
+                        typed = name.trim(),
+                        suggestion = suggestion,
+                        onUseSuggestion = { confirmWith(suggestion) },
+                        onKeepTyped = { confirmWith(name.trim()) }
+                    )
                 }
 
                 OutlinedTextField(
@@ -768,7 +941,7 @@ private fun AddTemplateExerciseDialog(
                         restTimeSeconds = it.filter { c -> c.isDigit() }.take(3)
                     },
                     label = { Text("Temps de repos (secondes)") },
-                    placeholder = { Text("180") },
+                    placeholder = { Text("$defaultRestSeconds") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
                     leadingIcon = {
@@ -780,10 +953,8 @@ private fun AddTemplateExerciseDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    onConfirm(name.trim(), setsCount.toIntOrNull() ?: 3, restTimeSeconds.toIntOrNull() ?: 180)
-                },
-                enabled = name.isNotBlank()
+                onClick = submit,
+                enabled = name.isNotBlank() && typoSuggestion == null
             ) {
                 Text("Ajouter")
             }

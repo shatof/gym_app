@@ -92,7 +92,9 @@ data class TemplateExport(
     val name: String,
     val description: String,
     val createdAt: Long,
-    val exercises: List<TemplateExerciseExport>
+    val exercises: List<TemplateExerciseExport>,
+    /** Nom du dossier de la séance (absent dans les anciens exports) */
+    val folder: String? = null
 )
 
 data class TemplateExerciseExport(
@@ -135,9 +137,10 @@ fun WorkoutWithExercises.toExport(): WorkoutExport {
     )
 }
 
-fun TemplateWithExercises.toExport(): TemplateExport {
+fun TemplateWithExercises.toExport(folderName: String? = null): TemplateExport {
     return TemplateExport(
         name = template.name,
+        folder = folderName,
         description = template.description,
         createdAt = template.createdAt,
         exercises = exercises

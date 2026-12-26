@@ -27,6 +27,9 @@ class WorkoutViewModel(
     // une série ne fasse pas perdre l'écriture en attente d'une autre
     private val updateSetJobs = mutableMapOf<Long, Job>()
 
+    // Dernière version saisie de chaque série, pas encore écrite en base
+    private val pendingUpdates = mutableMapOf<Long, ExerciseSet>()
+
     // État de la séance active
     private val _activeWorkoutId = MutableStateFlow<Long?>(null)
     val activeWorkoutId: StateFlow<Long?> = _activeWorkoutId.asStateFlow()
@@ -57,12 +60,31 @@ class WorkoutViewModel(
     // Templates disponibles
     val allTemplates: Flow<List<TemplateWithExercises>> = repository.allTemplatesWithExercises
 
+    // Dossiers de séances + dernier dossier ouvert (partagé avec l'onglet Séances)
+    val templateFolders: StateFlow<List<TemplateFolder>> = repository.allTemplateFolders
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val openFolderId: StateFlow<Long?> = settingsManager.lastTemplateFolderId
+        .combine(templateFolders) { id, folders -> id?.takeIf { folders.any { f -> f.id == it } } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun openTemplateFolder(folderId: Long?) {
+        viewModelScope.launch { settingsManager.setLastTemplateFolderId(folderId) }
+    }
+
     // Incrément de charge choisi dans les paramètres (utilisé par les boutons +/-)
     val loadIncrementKg: StateFlow<Float> = settingsManager.loadIncrementKg
         .stateIn(viewModelScope, SharingStarted.Eagerly, 1.25f)
 
-    // Colonne RIR affichée ou non
+    // Sélecteur de RIR affiché ou non
     val trackRir: StateFlow<Boolean> = settingsManager.trackRir
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    // Champ mioreps affiché ou non
+    val trackMiorep: StateFlow<Boolean> = settingsManager.trackMiorep
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    // Bannière de record activée ou non
+    private val showPrCelebration: StateFlow<Boolean> = settingsManager.showPrCelebration
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
     // Messages UI
@@ -169,20 +191,23 @@ class WorkoutViewModel(
                     .map { list -> list.map { it.exercise.id to it.exercise.name } }
                     .distinctUntilChanged(),
                 _sessionContext,
-                loadIncrementKg
-            ) { exercises, context, increment -> Triple(exercises, context, increment) }
-                .collectLatest { (exercises, context, increment) ->
+                loadIncrementKg,
+                trackRir
+            ) { exercises, context, increment, useRir ->
+                SuggestionInputs(exercises, context, increment, useRir)
+            }
+                .collectLatest { (exercises, context, increment, useRir) ->
                     if (exercises.isEmpty()) {
                         _loadSuggestions.value = emptyMap()
                         return@collectLatest
                     }
                     val suggestions = mutableMapOf<Long, LoadSuggestion>()
                     exercises.forEach { (exerciseId, name) ->
-                        val key = "$name|$increment|${context.templateId}|${context.name}"
+                        val key = "$name|$increment|${context.templateId}|${context.name}|$useRir"
                         val suggestion = if (suggestionCache.containsKey(key)) {
                             suggestionCache[key]
                         } else {
-                            repository.getLoadSuggestion(name, increment, context)
+                            repository.getLoadSuggestion(name, increment, context, useRir)
                                 .also { suggestionCache[key] = it }
                         }
                         suggestion?.let { suggestions[exerciseId] = it }
@@ -298,7 +323,13 @@ class WorkoutViewModel(
                 val exerciseId = repository.addExercise(workoutId, name, restTimeSeconds)
                 // Reprendre les dernières valeurs de la dernière séance du même type
                 val lastSet = repository.getLastSetValuesForExercise(name, _sessionContext.value)
-                repository.addSet(exerciseId, lastSet?.reps ?: 0, lastSet?.weight ?: 0f, lastSet?.miorep)
+                repository.addSet(
+                    exerciseId = exerciseId,
+                    reps = lastSet?.reps ?: 0,
+                    weight = lastSet?.weight ?: 0f,
+                    miorep = lastSet?.miorep,
+                    rir = lastSet?.rir
+                )
             }
         }
     }
@@ -316,13 +347,15 @@ class WorkoutViewModel(
     fun addSet(exerciseId: Long, copyLastSet: Boolean = true) {
         viewModelScope.launch {
             val sets = repository.getSetsForExercise(exerciseId).first()
-            val lastSet = sets.lastOrNull()
+            // La dernière saisie peut ne pas être encore écrite (debounce)
+            val lastSet = sets.lastOrNull()?.let { pendingUpdates[it.id] ?: it }
             if (copyLastSet && lastSet != null) {
                 repository.addSet(
                     exerciseId = exerciseId,
                     reps = lastSet.reps,
                     weight = lastSet.weight,
-                    miorep = lastSet.miorep
+                    miorep = lastSet.miorep,
+                    rir = lastSet.rir
                 )
             } else {
                 repository.addSet(exerciseId)
@@ -330,13 +363,24 @@ class WorkoutViewModel(
         }
     }
 
-    private val pendingUpdates = mutableMapOf<Long, ExerciseSet>()
+    /**
+     * Modifie un champ d'une série.
+     *
+     * On part de la version en attente d'écriture si elle existe : deux champs
+     * modifiés coup sur coup (reps puis RIR) se cumulent. Avant, chaque champ
+     * repartait de la dernière version en base et écrasait la modification
+     * précédente encore non écrite — c'est ce qui faisait perdre des RIR.
+     */
+    fun editSet(set: ExerciseSet, edit: SetEdit) {
+        val base = pendingUpdates[set.id] ?: set
+        updateSet(edit.applyTo(base))
+    }
 
     /**
      * Écriture différée d'une série. Chaque série a son propre job : éditer
      * rapidement deux séries ne fait plus perdre la première modification.
      */
-    fun updateSet(set: ExerciseSet) {
+    private fun updateSet(set: ExerciseSet) {
         pendingUpdates[set.id] = set
         updateSetJobs.remove(set.id)?.cancel()
         updateSetJobs[set.id] = viewModelScope.launch {
@@ -383,13 +427,14 @@ class WorkoutViewModel(
     fun applySuggestedWeight(exerciseWithSets: ExerciseWithSets, weight: Float, reps: Int?) {
         viewModelScope.launch {
             exerciseWithSets.sets.filterNot { it.isCompleted }.forEach { set ->
+                // Conserver un RIR ou des mioreps saisis juste avant
                 updateSetJobs.remove(set.id)?.cancel()
-                pendingUpdates.remove(set.id)
-                repository.updateSetValues(
-                    setId = set.id,
-                    reps = reps?.takeIf { it > 0 } ?: set.reps,
-                    weight = weight,
-                    miorep = set.miorep
+                val current = pendingUpdates.remove(set.id) ?: set
+                repository.updateSetFields(
+                    current.copy(
+                        reps = reps?.takeIf { it > 0 } ?: current.reps,
+                        weight = weight
+                    )
                 )
             }
             _uiMessage.emit("Charge appliquée : ${formatKg(weight)} kg")
@@ -405,7 +450,7 @@ class WorkoutViewModel(
      * et émet un [PrEvent] si oui. Chaque exercice n'annonce qu'un seul PR par séance.
      */
     fun checkAndEmitPR(exerciseName: String, weight: Float, reps: Int, miorep: Int?) {
-        if (exerciseName in announcedPRs || weight <= 0f) return
+        if (!showPrCelebration.value || exerciseName in announcedPRs || weight <= 0f) return
         viewModelScope.launch {
             val historicalMaxWeight = repository.getMaxWeightForExercise(exerciseName)
             val historicalMax1RM = repository.getBest1RMForExercise(exerciseName)
@@ -422,6 +467,14 @@ class WorkoutViewModel(
             }
         }
     }
+
+    /** Entrées du calcul des suggestions */
+    private data class SuggestionInputs(
+        val exercises: List<Pair<Long, String>>,
+        val context: SessionContext,
+        val increment: Float,
+        val useRir: Boolean
+    )
 
     // Factory
     companion object {
